@@ -57,6 +57,32 @@ impl From<CpuError> for GbaError {
     }
 }
 
+/// A debugger access outside the memory it may touch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryAccessError {
+    pub region: &'static str,
+    pub addr: u32,
+    pub len: usize,
+}
+
+impl fmt::Display for MemoryAccessError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} bytes at 0x{:08x} are not all in {}", self.len, self.addr, self.region)
+    }
+}
+
+const EWRAM_BASE: u32 = 0x0200_0000;
+const IWRAM_BASE: u32 = 0x0300_0000;
+const IWRAM_LAST: u32 = 0x0300_7FFF;
+
+/// Bytes of each part of `read_video`, in order.
+pub const VIDEO_PALETTE: usize = 0x400;
+pub const VIDEO_VRAM: usize = 0x1_8000;
+pub const VIDEO_OAM: usize = 0x400;
+/// The display registers, 0x04000000 to 0x04000055 (BLDY), rounded up to 0x60.
+pub const VIDEO_IO: usize = 0x60;
+pub const VIDEO_SIZE: usize = VIDEO_PALETTE + VIDEO_VRAM + VIDEO_OAM + VIDEO_IO;
+
 #[derive(Debug, Clone)]
 pub struct GbaCore {
     pub memory: MemoryMap,
@@ -251,6 +277,62 @@ impl GbaCore {
         Ok(())
     }
 
+    /// Reads work RAM (EWRAM or IWRAM) for a debugger: `len` bytes from `addr`, which
+    /// must all be in one of the two. Mirrors are not followed.
+    pub fn read_ram(&self, addr: u32, len: usize) -> Result<Vec<u8>, MemoryAccessError> {
+        let (ram, start) = self.ram_range(addr, len)?;
+        Ok(ram[start..start + len].to_vec())
+    }
+
+    /// Writes work RAM (EWRAM or IWRAM) for a debugger, as `read_ram` addresses it.
+    pub fn write_ram(&mut self, addr: u32, data: &[u8]) -> Result<(), MemoryAccessError> {
+        let start = self.ram_range(addr, data.len())?.1;
+        let ram = if addr < IWRAM_BASE { &mut self.memory.ewram } else { &mut self.memory.iwram };
+        ram[start..start + data.len()].copy_from_slice(data);
+        // A parked idle loop may be waiting on the bytes just written.
+        self.cpu.clear_idle_loop();
+        Ok(())
+    }
+
+    /// Replaces bytes of the loaded cartridge at a ROM offset, for tools that change a
+    /// game's data while it runs. The ROM keeps its size.
+    pub fn patch_rom(&mut self, offset: usize, data: &[u8]) -> Result<(), MemoryAccessError> {
+        let rom = &mut self.memory.cartridge;
+        let end = offset.checked_add(data.len()).filter(|&end| end <= rom.len());
+        let Some(end) = end else {
+            return Err(MemoryAccessError { region: "ROM", addr: offset as u32, len: data.len() });
+        };
+        rom[offset..end].copy_from_slice(data);
+        self.cpu.clear_idle_loop();
+        Ok(())
+    }
+
+    /// Video memory for a debugger, in one copy: palette RAM (`VIDEO_PALETTE`),
+    /// VRAM (`VIDEO_VRAM`), OAM (`VIDEO_OAM`) and the display registers from
+    /// DISPCNT to BLDY (`VIDEO_IO`), in that order. Reading it changes nothing.
+    pub fn read_video(&self) -> Vec<u8> {
+        let memory = &self.memory;
+        let mut out = Vec::with_capacity(VIDEO_SIZE);
+        out.extend_from_slice(&memory.palette);
+        out.extend_from_slice(&memory.vram);
+        out.extend_from_slice(&memory.oam);
+        out.extend_from_slice(&memory.io[..VIDEO_IO]);
+        out
+    }
+
+    fn ram_range(&self, addr: u32, len: usize) -> Result<(&[u8], usize), MemoryAccessError> {
+        let (ram, base) = match addr {
+            EWRAM_BASE..IWRAM_BASE => (&self.memory.ewram, EWRAM_BASE),
+            IWRAM_BASE..=IWRAM_LAST => (&self.memory.iwram, IWRAM_BASE),
+            _ => return Err(MemoryAccessError { region: "work RAM", addr, len }),
+        };
+        let start = (addr - base) as usize;
+        if start.checked_add(len).is_none_or(|end| end > ram.len()) {
+            return Err(MemoryAccessError { region: "work RAM", addr, len });
+        }
+        Ok((ram, start))
+    }
+
     pub fn render_frame(&mut self) -> Vec<u8> {
         self.gpu.render(&self.memory);
         self.gpu.framebuffer.clone()
@@ -279,6 +361,53 @@ impl Default for GbaCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debugger_reads_and_writes_work_ram_and_refuses_other_memory() {
+        let mut core = GbaCore::new();
+        core.write_ram(0x0200_0010, &[1, 2, 3]).unwrap();
+        core.write_ram(0x0300_7FFE, &[4, 5]).unwrap();
+        assert_eq!(core.read_ram(0x0200_0010, 3).unwrap(), [1, 2, 3]);
+        assert_eq!(core.read_u8(0x0200_0011), 2, "the game sees the write");
+        assert_eq!(core.read_ram(0x0300_7FFE, 2).unwrap(), [4, 5]);
+        assert!(core.read_ram(0x0300_7FFF, 2).is_err(), "runs past the end of IWRAM");
+        assert!(core.read_ram(0x0203_FFFF, 2).is_err(), "runs past the end of EWRAM");
+        assert!(core.read_ram(0x0204_0000, 1).is_err(), "mirrors are not followed");
+        let error = core.write_ram(0x0600_0000, &[0]).unwrap_err();
+        assert_eq!(error.to_string(), "1 bytes at 0x06000000 are not all in work RAM");
+    }
+
+    #[test]
+    fn debugger_reads_video_memory_in_one_copy() {
+        let mut core = GbaCore::new();
+        core.memory.write_u16(0x0500_0002, 0x7C1F);
+        core.memory.write_u16(0x0601_7FFE, 0xBEEF);
+        core.memory.write_u16(0x0700_0004, 0x1234);
+        core.memory.write_u16(memory::DISPCNT_ADDR, 0x1140);
+        core.memory.write_u16(0x0400_0010, 0x0123);
+        let video = core.read_video();
+        assert_eq!(video.len(), VIDEO_SIZE);
+        assert_eq!(&video[2..4], &[0x1F, 0x7C], "palette first");
+        let vram = VIDEO_PALETTE;
+        assert_eq!(&video[vram + VIDEO_VRAM - 2..vram + VIDEO_VRAM], &[0xEF, 0xBE], "then VRAM");
+        let oam = vram + VIDEO_VRAM;
+        assert_eq!(&video[oam + 4..oam + 6], &[0x34, 0x12], "then OAM");
+        let io = oam + VIDEO_OAM;
+        assert_eq!(&video[io..io + 2], &[0x40, 0x11], "then DISPCNT");
+        assert_eq!(&video[io + 0x10..io + 0x12], &[0x23, 0x01], "and the BG0 scroll");
+    }
+
+    #[test]
+    fn debugger_patches_the_running_cartridge() {
+        let mut core = GbaCore::new();
+        let rom = cartridge::synthetic_rom(*b"PTCH", [0xFE, 0xFF, 0xFF, 0xEA]);
+        core.load_rom(&rom).unwrap();
+        core.patch_rom(0xC0, &[0xAA, 0xBB]).unwrap();
+        assert_eq!(core.read_u8(0x0800_00C0), 0xAA);
+        assert_eq!(core.read_u8(0x0800_00C1), 0xBB);
+        assert_eq!(core.memory.cartridge.len(), rom.len(), "the ROM keeps its size");
+        assert!(core.patch_rom(rom.len() - 1, &[0, 0]).is_err());
+    }
 
     #[test]
     fn memory_map_reads_and_writes_ewram() {
@@ -648,6 +777,12 @@ impl WasmEmulator {
             .map_err(|error| JsValue::from_str(&error.to_string()))
     }
 
+    /// Palette RAM, VRAM, OAM and the display registers in one copy, for a debugger;
+    /// see `GbaCore::read_video` for the layout.
+    pub fn read_video(&self) -> Vec<u8> {
+        self.core.read_video()
+    }
+
     /// The most recently rendered frame (RGBA), for redrawing after `load_state`.
     pub fn frame(&self) -> Vec<u8> {
         self.core.gpu.framebuffer.clone()
@@ -672,6 +807,21 @@ impl WasmEmulator {
     /// Right, Left, Up, Down, R, L.
     pub fn set_pressed_keys(&mut self, pressed: u16) {
         self.core.set_pressed_keys(pressed);
+    }
+
+    /// Reads `len` bytes of EWRAM or IWRAM at `addr`, for a debugger.
+    pub fn read_ram(&self, addr: u32, len: u32) -> Result<Vec<u8>, JsValue> {
+        self.core.read_ram(addr, len as usize).map_err(|error| JsValue::from_str(&error.to_string()))
+    }
+
+    /// Writes bytes to EWRAM or IWRAM at `addr`, for a debugger.
+    pub fn write_ram(&mut self, addr: u32, data: &[u8]) -> Result<(), JsValue> {
+        self.core.write_ram(addr, data).map_err(|error| JsValue::from_str(&error.to_string()))
+    }
+
+    /// Replaces bytes of the running cartridge at a ROM offset (0 is 0x08000000).
+    pub fn patch_rom(&mut self, offset: u32, data: &[u8]) -> Result<(), JsValue> {
+        self.core.patch_rom(offset as usize, data).map_err(|error| JsValue::from_str(&error.to_string()))
     }
 }
 
