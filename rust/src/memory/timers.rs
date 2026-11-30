@@ -44,7 +44,8 @@ impl MemoryMap {
     /// Advances the timers and returns the overflow counts of timers 0 and 1, which clock
     /// the sound FIFOs.
     pub(super) fn advance_timers(&mut self, cycles: u64) -> [u64; 2] {
-        let prescalers = [1u64, 64, 256, 1024];
+        // Prescalers 1, 64, 256, and 1024 as shifts.
+        let prescaler_shifts = [0u32, 6, 8, 10];
         let mut prior_overflows = 0;
         let mut sound_timer_overflows = [0; 2];
         for (index, timer) in self.timers.iter_mut().enumerate() {
@@ -56,10 +57,10 @@ impl MemoryMap {
             let ticks = if index > 0 && timer.control & Timer::CASCADE != 0 {
                 prior_overflows
             } else {
-                let divisor = prescalers[usize::from(timer.control & 0x3)];
+                let shift = prescaler_shifts[usize::from(timer.control & 0x3)];
                 let accumulated = timer.prescaler_phase + cycles;
-                timer.prescaler_phase = accumulated % divisor;
-                accumulated / divisor
+                timer.prescaler_phase = accumulated & ((1 << shift) - 1);
+                accumulated >> shift
             };
             prior_overflows = timer.advance(ticks);
             if index < 2 {

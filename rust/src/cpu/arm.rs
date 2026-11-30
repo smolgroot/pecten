@@ -9,9 +9,9 @@ impl ThumbCpu {
         }
     }
 
-    pub(super) fn step_arm(&mut self, memory: &mut MemoryMap) -> Result<(), CpuError> {
+    /// Executes `opcode`, the ARM instruction fetched from the program counter.
+    pub(super) fn step_arm(&mut self, memory: &mut MemoryMap, opcode: u32) -> Result<(), CpuError> {
         let address = self.registers[15] & !3;
-        let opcode = memory.read_u32(address);
         self.registers[15] = address.wrapping_add(4);
         let condition = (opcode >> 28) as u8;
         if condition == 0xF {

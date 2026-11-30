@@ -240,8 +240,11 @@ impl GpuCore {
         let priorities: [u16; 4] =
             std::array::from_fn(|background| io_halfword(memory, 0x008 + background * 2) & 3);
 
-        for x in 0..SCREEN_WIDTH {
-            let window = window_mask(memory, display_control, line, x, object_window[x]);
+        let window_masks = line_window_masks(memory, display_control, line, &object_window);
+        let row_start = line * SCREEN_WIDTH * 4;
+        let output = &mut self.framebuffer[row_start..row_start + SCREEN_WIDTH * 4];
+        for (x, output) in output.chunks_exact_mut(4).enumerate() {
+            let window = window_masks[x];
             let backdrop_pixel = LayerPixel {
                 color: backdrop,
                 layer: LAYER_BACKDROP,
@@ -294,22 +297,27 @@ impl GpuCore {
                 top.color
             };
 
-            let index = (line * SCREEN_WIDTH + x) * 4;
-            self.framebuffer[index..index + 4].copy_from_slice(&rgb555_to_rgba(color));
+            output.copy_from_slice(&rgb555_to_rgba(color));
         }
     }
 
-    /// Texture coordinate for screen column `x` of an affine layer, in whole pixels.
-    fn affine_coordinates(&self, memory: &MemoryMap, background: usize, x: usize) -> (i32, i32) {
+    /// Texture coordinates for the screen columns of an affine layer, in whole pixels.
+    fn affine_coordinates(
+        &self,
+        memory: &MemoryMap,
+        background: usize,
+    ) -> impl Fn(usize) -> (i32, i32) {
         let index = background - 2;
         let base = 0x020 + index * 0x10;
         let pa = i32::from(io_halfword(memory, base) as i16);
         let pc = i32::from(io_halfword(memory, base + 4) as i16);
         let [reference_x, reference_y] = self.affine_reference[index];
-        (
-            (reference_x + pa * x as i32) >> 8,
-            (reference_y + pc * x as i32) >> 8,
-        )
+        move |x| {
+            (
+                (reference_x + pa * x as i32) >> 8,
+                (reference_y + pc * x as i32) >> 8,
+            )
+        }
     }
 
     fn render_affine_background(
@@ -324,8 +332,9 @@ impl GpuCore {
         let wraps = control & (1 << 13) != 0;
         let size = 128 << (control >> 14);
 
+        let coordinates = self.affine_coordinates(memory, background);
         for (x, pixel) in pixels.iter_mut().enumerate() {
-            let (mut texture_x, mut texture_y) = self.affine_coordinates(memory, background, x);
+            let (mut texture_x, mut texture_y) = coordinates(x);
             if wraps {
                 texture_x = texture_x.rem_euclid(size);
                 texture_y = texture_y.rem_euclid(size);
@@ -372,8 +381,9 @@ impl GpuCore {
             (SCREEN_WIDTH, SCREEN_HEIGHT)
         };
 
+        let coordinates = self.affine_coordinates(memory, 2);
         for (x, pixel) in pixels.iter_mut().enumerate() {
-            let (texture_x, texture_y) = self.affine_coordinates(memory, 2, x);
+            let (texture_x, texture_y) = coordinates(x);
             if !(0..width as i32).contains(&texture_x) || !(0..height as i32).contains(&texture_y) {
                 continue;
             }
@@ -414,43 +424,66 @@ fn render_text_background(
     };
 
     let y = (line - line % mosaic_y + vertical_offset) % height;
+    // The map entry only changes every 8 map pixels, so the entry and its tile row are
+    // decoded once per tile column. Row pixels past the end of BG VRAM read as transparent.
+    let mut cached_column = usize::MAX;
+    let (mut row, mut horizontal_flip, mut palette_base) = ([0u8; 8], false, 0);
     for (x, pixel) in pixels.iter_mut().enumerate() {
         let map_x = (x - x % mosaic_x + horizontal_offset) % width;
-        let screen_block = map_x / 256 + (y / 256) * (width / 256);
-        let entry_address =
-            screen_base + screen_block * 0x800 + ((y % 256) / 8) * 64 + ((map_x % 256) / 8) * 2;
-        let entry = read_halfword(&memory.vram, entry_address);
-        let tile = usize::from(entry & 0x3FF);
-        let tile_x = if entry & (1 << 10) != 0 {
+        if map_x / 8 != cached_column {
+            cached_column = map_x / 8;
+            let screen_block = map_x / 256 + (y / 256) * (width / 256);
+            let entry_address =
+                screen_base + screen_block * 0x800 + ((y % 256) / 8) * 64 + ((map_x % 256) / 8) * 2;
+            let entry = read_halfword(&memory.vram, entry_address);
+            let tile = usize::from(entry & 0x3FF);
+            horizontal_flip = entry & (1 << 10) != 0;
+            let tile_y = if entry & (1 << 11) != 0 {
+                7 - y % 8
+            } else {
+                y % 8
+            };
+            let tile_address = char_base + tile * if color_256 { 64 } else { 32 };
+            row = tile_row(&memory.vram, tile_address, tile_y, color_256, BG_VRAM_END);
+            palette_base = if color_256 {
+                0
+            } else {
+                usize::from(entry >> 12) * 16
+            };
+        }
+        let tile_x = if horizontal_flip {
             7 - map_x % 8
         } else {
             map_x % 8
         };
-        let tile_y = if entry & (1 << 11) != 0 {
-            7 - y % 8
-        } else {
-            y % 8
-        };
-        let tile_address = char_base + tile * if color_256 { 64 } else { 32 };
 
-        let index = tile_pixel(
-            &memory.vram,
-            tile_address,
-            tile_x,
-            tile_y,
-            color_256,
-            BG_VRAM_END,
-        );
-        let Some(index @ 1..) = index else {
+        let index = row[tile_x];
+        if index == 0 {
             continue;
-        };
-        let palette_index = if color_256 {
-            usize::from(index)
-        } else {
-            usize::from(entry >> 12) * 16 + usize::from(index)
-        };
-        *pixel = palette_color(memory, palette_index);
+        }
+        *pixel = palette_color(memory, palette_base + usize::from(index));
     }
+}
+
+/// Palette indices of row `y` of a tile, as [`tile_pixel`] reads them, with 0 for pixels at
+/// or past `limit`.
+fn tile_row(vram: &[u8], tile_address: usize, y: usize, color_256: bool, limit: usize) -> [u8; 8] {
+    let row_address = tile_address + y * if color_256 { 8 } else { 4 };
+    if color_256 {
+        if let Some(bytes) = vram
+            .get(row_address..row_address + 8)
+            .filter(|_| row_address + 8 <= limit)
+        {
+            return bytes.try_into().unwrap();
+        }
+    } else if let Some(bytes) = vram
+        .get(row_address..row_address + 4)
+        .filter(|_| row_address + 4 <= limit)
+    {
+        let packed = u32::from_le_bytes(bytes.try_into().unwrap());
+        return std::array::from_fn(|x| ((packed >> (x * 4)) & 0xF) as u8);
+    }
+    std::array::from_fn(|x| tile_pixel(vram, tile_address, x, y, color_256, limit).unwrap_or(0))
 }
 
 fn render_objects(
@@ -596,43 +629,62 @@ fn render_objects(
     }
 }
 
-/// Layer enable bits (BG0-3, OBJ, effects) for one pixel: WIN0, then WIN1, then the OBJ
-/// window, then the outside region. Everything is enabled when no window is active.
-fn window_mask(
+/// A start past the end wraps around the screen edge.
+fn inside_window_range(start: usize, end: usize, position: usize, limit: usize) -> bool {
+    if start <= end {
+        position >= start && position < end.min(limit)
+    } else {
+        position >= start || position < end
+    }
+}
+
+/// Layer enable bits (BG0-3, OBJ, effects) for each pixel of `line`: WIN0, then WIN1, then
+/// the OBJ window, then the outside region. Everything is enabled when no window is active.
+fn line_window_masks(
     memory: &MemoryMap,
     display_control: u16,
     line: usize,
-    x: usize,
-    in_object_window: bool,
-) -> u8 {
+    object_window: &[bool; SCREEN_WIDTH],
+) -> [u8; SCREEN_WIDTH] {
     let any_window = DISPLAY_WIN0_ENABLE | DISPLAY_WIN1_ENABLE | DISPLAY_OBJ_WINDOW_ENABLE;
     if display_control & any_window == 0 {
-        return 0x3F;
+        return [0x3F; SCREEN_WIDTH];
     }
-    // A start past the end wraps around the screen edge.
-    let inside = |start: usize, end: usize, position: usize, limit: usize| {
-        if start <= end {
-            position >= start && position < end.min(limit)
-        } else {
-            position >= start || position < end
-        }
-    };
+    // Windows enabled on this line, as (left, right, layer mask), in priority order.
+    let mut windows = [(0, 0, 0); 2];
+    let mut window_count = 0;
     for window in 0..2 {
         if display_control & (DISPLAY_WIN0_ENABLE << window) == 0 {
             continue;
         }
         let horizontal = io_halfword(memory, 0x040 + window * 2);
         let vertical = io_halfword(memory, 0x044 + window * 2);
-        let (left, right) = (usize::from(horizontal >> 8), usize::from(horizontal & 0xFF));
         let (top, bottom) = (usize::from(vertical >> 8), usize::from(vertical & 0xFF));
-        if inside(left, right, x, SCREEN_WIDTH) && inside(top, bottom, line, SCREEN_HEIGHT) {
-            return memory.io[0x048 + window] & 0x3F;
+        if inside_window_range(top, bottom, line, SCREEN_HEIGHT) {
+            windows[window_count] = (
+                usize::from(horizontal >> 8),
+                usize::from(horizontal & 0xFF),
+                memory.io[0x048 + window] & 0x3F,
+            );
+            window_count += 1;
         }
     }
-    if display_control & DISPLAY_OBJ_WINDOW_ENABLE != 0 && in_object_window {
-        return memory.io[0x04B] & 0x3F;
-    }
-    memory.io[0x04A] & 0x3F
+    let object_window_enabled = display_control & DISPLAY_OBJ_WINDOW_ENABLE != 0;
+    let object_mask = memory.io[0x04B] & 0x3F;
+    let outside_mask = memory.io[0x04A] & 0x3F;
+
+    std::array::from_fn(|x| {
+        for &(left, right, mask) in &windows[..window_count] {
+            if inside_window_range(left, right, x, SCREEN_WIDTH) {
+                return mask;
+            }
+        }
+        if object_window_enabled && object_window[x] {
+            object_mask
+        } else {
+            outside_mask
+        }
+    })
 }
 
 fn channels(color: u16) -> [u32; 3] {
@@ -801,6 +853,42 @@ mod tests {
         memory.write_u16(0x0400_0012, 256 - 3); // BG0VOFS: map row 0 appears at line 3
         gpu.render(&memory);
         assert_eq!(pixel(&gpu, 11, 3), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn text_background_tiles_past_background_vram_are_transparent() {
+        let mut memory = MemoryMap::new();
+        memory.write_u16(PALETTE_BASE, BLUE);
+        memory.write_u16(PALETTE_BASE + 2, RED);
+        memory.write_u16(PALETTE_BASE + 2 * 0x11, GREEN); // 8bpp index 0x11
+        // Char base 3 (0xC000): 4bpp tile 511 ends at 0x10000, tile 512 would be OBJ VRAM.
+        solid_4bpp_tile(&mut memory, 0xC000, 511, 1);
+        solid_4bpp_tile(&mut memory, 0xC000, 512, 1);
+        memory.write_u16(VRAM_BASE + 0x4000, 511);
+        memory.write_u16(VRAM_BASE + 0x4000 + 2, 512);
+        memory.write_u16(0x0400_0008, (8 << 8) | (3 << 2));
+        memory.write_u16(DISPCNT_ADDR, DISPLAY_BG0_ENABLE);
+        let mut gpu = GpuCore::new();
+
+        gpu.render(&memory);
+        assert_eq!(pixel(&gpu, 7, 7), [255, 0, 0, 255], "last tile in BG VRAM");
+        assert_eq!(pixel(&gpu, 8, 0), [0, 0, 255, 255], "tile in OBJ VRAM");
+
+        // 8bpp: tile 255 ends at 0x10000 and tile 256 starts past it.
+        memory.write_u16(VRAM_BASE + 0x4000, 255);
+        memory.write_u16(VRAM_BASE + 0x4000 + 2, 256);
+        memory.write_u16(0x0400_0008, (8 << 8) | (3 << 2) | (1 << 7));
+        gpu.render(&memory);
+        assert_eq!(
+            pixel(&gpu, 0, 7),
+            [0, 255, 0, 255],
+            "last 8bpp tile in BG VRAM"
+        );
+        assert_eq!(
+            pixel(&gpu, 15, 7),
+            [0, 0, 255, 255],
+            "8bpp tile in OBJ VRAM"
+        );
     }
 
     #[test]

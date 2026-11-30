@@ -1,9 +1,13 @@
 use super::*;
 
 impl ThumbCpu {
-    pub(super) fn step_thumb(&mut self, memory: &mut MemoryMap) -> Result<(), CpuError> {
+    /// Executes `opcode`, the THUMB instruction fetched from the program counter.
+    pub(super) fn step_thumb(
+        &mut self,
+        memory: &mut MemoryMap,
+        opcode: u16,
+    ) -> Result<(), CpuError> {
         let address = self.registers[15] & !1;
-        let opcode = memory.read_u16(address);
         self.registers[15] = address.wrapping_add(2);
 
         if opcode & 0xF800 == 0x2000 {

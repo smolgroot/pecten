@@ -254,6 +254,18 @@ impl MemoryMap {
             }
         }
         self.apu.advance(&mut self.io, cycles);
+        // Every display event (VBlank, HBlank, VCOUNT match, HBlank DMA) happens at the start
+        // of a line or of its HBlank. Most steps cross neither, and then nothing below fires.
+        let line_cycle = self.video_cycles % CYCLES_PER_SCANLINE;
+        let next_display_event = if line_cycle < HBLANK_START_CYCLE {
+            HBLANK_START_CYCLE - line_cycle
+        } else {
+            CYCLES_PER_SCANLINE - line_cycle
+        };
+        if cycles < next_display_event {
+            self.video_cycles += cycles;
+            return;
+        }
         self.advance_display_interrupts(self.video_cycles, u64::from(cycles));
         let vblanks = periodic_event_count(
             self.video_cycles,
@@ -736,7 +748,44 @@ impl MemoryMap {
         }
     }
 
+    /// Backing bytes and index for an aligned access of `width` bytes to memory without
+    /// side effects: work RAM, palette, VRAM, OAM, and (for reads) loaded cartridge ROM below
+    /// the EEPROM window. `None` sends the access down the byte-wise path. The regions are
+    /// mirrored on boundaries of at least 4 bytes, so an aligned access never straddles one.
+    #[inline(always)]
+    fn plain_memory(&self, addr: u32, width: usize, cartridge: bool) -> Option<(&[u8], usize)> {
+        let offset = addr as usize;
+        match addr >> 24 {
+            0x02 => Some((&self.ewram, offset % EWRAM_SIZE)),
+            0x03 => Some((&self.iwram, offset % IWRAM_SIZE)),
+            0x05 => Some((&self.palette, offset % PALETTE_SIZE)),
+            0x06 => Some((&self.vram, vram_index(addr))),
+            0x07 => Some((&self.oam, offset % OAM_SIZE)),
+            0x08..=0x0C if cartridge => {
+                let index = offset & 0x01FF_FFFF;
+                (index + width <= self.cartridge.len()).then_some((&self.cartridge[..], index))
+            }
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn plain_memory_mut(&mut self, addr: u32) -> Option<(&mut [u8], usize)> {
+        let offset = addr as usize;
+        match addr >> 24 {
+            0x02 => Some((&mut self.ewram, offset % EWRAM_SIZE)),
+            0x03 => Some((&mut self.iwram, offset % IWRAM_SIZE)),
+            0x05 => Some((&mut self.palette, offset % PALETTE_SIZE)),
+            0x06 => Some((&mut self.vram, vram_index(addr))),
+            0x07 => Some((&mut self.oam, offset % OAM_SIZE)),
+            _ => None,
+        }
+    }
+
     pub fn read_u16(&self, addr: u32) -> u16 {
+        if let Some((bytes, index)) = self.plain_memory(addr & !1, 2, true) {
+            return u16::from_le_bytes([bytes[index], bytes[index + 1]]);
+        }
         if self.in_eeprom_window(addr) {
             return self.backup.peek_eeprom_bit();
         }
@@ -751,6 +800,9 @@ impl MemoryMap {
     }
 
     pub fn read_u32(&self, addr: u32) -> u32 {
+        if let Some((bytes, index)) = self.plain_memory(addr & !3, 4, true) {
+            return u32::from_le_bytes(bytes[index..index + 4].try_into().unwrap());
+        }
         if (BACKUP_START..=0x0FFF_FFFF).contains(&addr) {
             return u32::from(self.read_u8(addr)) * 0x0101_0101;
         }
@@ -760,6 +812,10 @@ impl MemoryMap {
     }
 
     pub fn write_u16(&mut self, addr: u32, value: u16) {
+        if let Some((bytes, index)) = self.plain_memory_mut(addr & !1) {
+            bytes[index..index + 2].copy_from_slice(&value.to_le_bytes());
+            return;
+        }
         if self.in_eeprom_window(addr) {
             return self.backup.write_eeprom_bit(value);
         }
@@ -773,6 +829,10 @@ impl MemoryMap {
     }
 
     pub fn write_u32(&mut self, addr: u32, value: u32) {
+        if let Some((bytes, index)) = self.plain_memory_mut(addr & !3) {
+            bytes[index..index + 4].copy_from_slice(&value.to_le_bytes());
+            return;
+        }
         if addr >= BACKUP_START {
             return self.store_u8(addr, (value >> ((addr & 3) * 8)) as u8);
         }
@@ -992,6 +1052,75 @@ mod tests {
         memory.write_u8(TIMER0_ADDR + 2, 0x81); // enable, prescaler 64
         memory.advance_video_cycles(10);
         assert_eq!(memory.cycles_until_next_event(), 54);
+    }
+
+    #[test]
+    fn single_cycle_steps_raise_display_interrupts_on_the_exact_cycle() {
+        let mut memory = MemoryMap::new();
+        memory.write_u8(DISPSTAT_ADDR, (1 << 3) | (1 << 4) | (1 << 5)); // all display IRQs
+        memory.write_u8(DISPSTAT_ADDR + 1, 1); // VCOUNT match on line 1
+        let pending = |memory: &MemoryMap| memory.read_u16(IF_ADDR);
+
+        for _ in 0..HBLANK_START_CYCLE - 1 {
+            memory.advance_video_cycles(1);
+        }
+        assert_eq!(pending(&memory), 0, "one cycle before HBlank");
+        memory.advance_video_cycles(1);
+        assert_eq!(pending(&memory), IRQ_HBLANK);
+
+        memory.write_u16(IF_ADDR, IRQ_HBLANK);
+        for _ in HBLANK_START_CYCLE..CYCLES_PER_SCANLINE - 1 {
+            memory.advance_video_cycles(1);
+        }
+        assert_eq!(pending(&memory), 0, "one cycle before line 1");
+        memory.advance_video_cycles(1);
+        assert_eq!(pending(&memory), IRQ_VCOUNT);
+
+        // A multi-cycle step that ends exactly on the next HBlank also raises it.
+        memory.advance_video_cycles(HBLANK_START_CYCLE);
+        assert_eq!(pending(&memory), IRQ_VCOUNT | IRQ_HBLANK);
+    }
+
+    #[test]
+    fn aligned_wide_accesses_match_byte_accesses_in_every_region() {
+        let mut memory = MemoryMap::new();
+        memory.load_cartridge(&[0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
+        // Each address is aligned; mirrors, the VRAM aperture, and the ROM end are included.
+        let addresses = [
+            0x0204_0010,
+            0x0300_8020,
+            0x0500_0404,
+            0x0601_8008,
+            0x0700_0408,
+            0x0A00_0000,
+            0x0C00_0004,
+        ];
+        for (index, &address) in addresses.iter().enumerate() {
+            if address < 0x0800_0000 {
+                memory.write_u32(address, 0xA1B2_C3D4 ^ index as u32);
+            }
+            let bytes = |memory: &MemoryMap, width: u32| -> u32 {
+                (0..width)
+                    .map(|byte| u32::from(memory.read_u8(address + byte)) << (byte * 8))
+                    .sum()
+            };
+            assert_eq!(
+                memory.read_u32(address),
+                bytes(&memory, 4),
+                "{address:#010X}"
+            );
+            assert_eq!(
+                u32::from(memory.read_u16(address)),
+                bytes(&memory, 2),
+                "{address:#010X}"
+            );
+        }
+        // The last ROM halfword is half past the end of the image, which reads 0xFF.
+        assert_eq!(memory.read_u32(0x0800_0004), 0xFFFF_6655);
+
+        memory.write_u16(0x0600_0002, 0xBEEF);
+        assert_eq!(memory.read_u32(0x0601_8000), memory.read_u32(0x0601_0000));
+        assert_eq!(memory.read_u16(0x0600_0002), 0xBEEF);
     }
 
     #[test]

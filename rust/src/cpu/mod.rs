@@ -39,6 +39,22 @@ const BIOS_IRQ_FLAGS_ADDR: u32 = 0x0300_7FF8;
 const EXCEPTION_ENTRY_CYCLES: u32 = 3;
 /// Longest backward branch, in bytes, that may close an idle loop.
 const IDLE_LOOP_MAX_SPAN: u32 = 32;
+/// For each condition code, bit `n` is set when it passes with NZCV flags `n`.
+const CONDITION_TABLE: [u16; 16] = {
+    let mut table = [0; 16];
+    let mut condition = 0;
+    while condition < 16 {
+        let mut flags = 0;
+        while flags < 16 {
+            if ThumbCpu::evaluate_condition(condition as u8, (flags as u32) << 28) {
+                table[condition] |= 1 << flags;
+            }
+            flags += 1;
+        }
+        condition += 1;
+    }
+    table
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionState {
@@ -284,12 +300,19 @@ impl ThumbCpu {
             return Ok(idle_cycles);
         }
 
-        let cycles = self.instruction_cycles(memory);
-        let side_effect_free = self.side_effect_free_instruction(memory);
-        let result = if self.is_thumb() {
-            self.step_thumb(memory)
+        // One fetch feeds the cycle count, the idle-loop check, and the decoder.
+        let thumb = self.is_thumb();
+        let opcode = if thumb {
+            u32::from(memory.read_u16(faulting_pc & !1))
         } else {
-            self.step_arm(memory)
+            memory.read_u32(faulting_pc & !3)
+        };
+        let cycles = self.instruction_cycles(opcode);
+        let side_effect_free = self.side_effect_free_instruction(opcode);
+        let result = if thumb {
+            self.step_thumb(memory, opcode as u16)
+        } else {
+            self.step_arm(memory, opcode)
         };
         if result.is_err() {
             self.registers[15] = faulting_pc;
@@ -343,9 +366,9 @@ impl ThumbCpu {
     /// Instructions that only change registers and flags: ALU operations, loads, and branches
     /// without link. Stores, block transfers, PC writes other than branches, PSR transfers,
     /// SWIs, and calls are excluded.
-    fn side_effect_free_instruction(&self, memory: &MemoryMap) -> bool {
+    fn side_effect_free_instruction(&self, opcode: u32) -> bool {
         if self.is_thumb() {
-            let opcode = memory.read_u16(self.registers[15] & !1);
+            let opcode = opcode as u16;
             return match opcode >> 11 {
                 0x00..=0x07 | 0x09 | 0x0D | 0x0F | 0x11 | 0x13 | 0x14 | 0x15 | 0x1C => true,
                 0x08 if opcode & 0x0400 == 0 => true, // ALU operations
@@ -359,7 +382,6 @@ impl ThumbCpu {
             };
         }
 
-        let opcode = memory.read_u32(self.registers[15] & !3);
         let destination = (opcode >> 12) & 0xF;
         if opcode >> 28 == 0xF {
             return false;
@@ -381,15 +403,12 @@ impl ThumbCpu {
         }
     }
 
-    fn instruction_cycles(&self, memory: &MemoryMap) -> u32 {
+    /// Cycles for `opcode`, the instruction at the program counter.
+    fn instruction_cycles(&self, opcode: u32) -> u32 {
         if self.is_thumb() {
-            let address = self.registers[15] & !1;
-            let opcode = memory.read_u16(address);
-            return self.thumb_instruction_cycles(opcode);
+            return self.thumb_instruction_cycles(opcode as u16);
         }
 
-        let address = self.registers[15] & !3;
-        let opcode = memory.read_u32(address);
         let condition = (opcode >> 28) as u8;
         if condition == 0xF || !self.condition_passed(condition) {
             return 1;
@@ -501,10 +520,16 @@ impl ThumbCpu {
     }
 
     fn condition_passed(&self, condition: u8) -> bool {
-        let negative = self.cpsr & FLAG_N != 0;
-        let zero = self.cpsr & FLAG_Z != 0;
-        let carry = self.cpsr & FLAG_C != 0;
-        let overflow = self.cpsr & FLAG_V != 0;
+        let flags = (self.cpsr >> 28) as usize;
+        CONDITION_TABLE[usize::from(condition & 0xF)] & (1 << flags) != 0
+    }
+
+    /// The result of `condition` for the NZCV flags in bits 31-28 of `cpsr`.
+    const fn evaluate_condition(condition: u8, cpsr: u32) -> bool {
+        let negative = cpsr & FLAG_N != 0;
+        let zero = cpsr & FLAG_Z != 0;
+        let carry = cpsr & FLAG_C != 0;
+        let overflow = cpsr & FLAG_V != 0;
 
         match condition {
             0x0 => zero,
