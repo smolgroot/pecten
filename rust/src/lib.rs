@@ -114,8 +114,8 @@ impl GbaCore {
         self.memory.set_pressed_keys(pressed);
     }
 
-    /// Turns the mGBA debug-log registers on for test harnesses (off by default). The
-    /// browser build never calls this.
+    /// Turns the mGBA debug-log registers on, for test harnesses and debuggers (off by
+    /// default).
     pub fn set_debug_log_enabled(&mut self, enabled: bool) {
         self.memory.set_debug_log_enabled(enabled);
     }
@@ -781,6 +781,21 @@ impl WasmEmulator {
     /// see `GbaCore::read_video` for the layout.
     pub fn read_video(&self) -> Vec<u8> {
         self.core.read_video()
+    }
+
+    /// Turns the mGBA debug-log registers on, so a debugger can read what the game prints.
+    pub fn set_debug_log_enabled(&mut self, enabled: bool) {
+        self.core.set_debug_log_enabled(enabled);
+    }
+
+    /// Removes and returns the lines the ROM has printed since the last call, each as its
+    /// mGBA level digit (0 fatal to 4 debug) followed by the text.
+    pub fn take_debug_log(&mut self) -> Vec<String> {
+        self.core
+            .take_debug_log()
+            .into_iter()
+            .map(|line| format!("{}{}", line.level, line.text))
+            .collect()
     }
 
     /// The most recently rendered frame (RGBA), for redrawing after `load_state`.

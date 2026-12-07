@@ -12,8 +12,8 @@
 //! The device is off unless the host turns it on. While it is off, these addresses behave as
 //! the unmapped open bus they are on hardware, so enabling it is the only thing that changes
 //! emulated behavior. Even when the host has turned it on, a ROM must complete the enable
-//! handshake before the buffer and flags registers respond. The browser build never turns it
-//! on. Its state is not part of a save state: the host owns it.
+//! handshake before the buffer and flags registers respond. In the browser it is off unless the
+//! page asks for it, as a debugger does. Its state is not part of a save state: the host owns it.
 
 use std::collections::VecDeque;
 
@@ -135,7 +135,8 @@ impl DebugLog {
         }
     }
 
-    /// Emits the buffer up to its first NUL (or all 256 bytes) as one line.
+    /// Emits the buffer up to its first NUL (or all 256 bytes) as one line, then clears it,
+    /// as mGBA does: a ROM may rely on that to end its next line.
     fn flush(&mut self) {
         let length = self
             .buffer
@@ -149,6 +150,7 @@ impl DebugLog {
             level: (self.flags & LEVEL_MASK) as u8,
             text: String::from_utf8_lossy(&self.buffer[..length]).into_owned(),
         });
+        self.buffer = [0; STRING_END];
     }
 }
 
@@ -234,6 +236,18 @@ mod tests {
             ]
         );
         assert!(log.take_lines().is_empty());
+    }
+
+    #[test]
+    fn each_line_starts_from_an_empty_buffer() {
+        // agb writes no NUL: what it did not write must not be left from the line before.
+        let mut log = enabled_log();
+        write_string(&mut log, "a longer line");
+        write_u16(&mut log, FLAGS_ADDR, FLAGS_FLUSH);
+        log.write(STRING, b'h');
+        log.write(STRING + 1, b'i');
+        write_u16(&mut log, FLAGS_ADDR, FLAGS_FLUSH);
+        assert_eq!(log.take_lines()[1].text, "hi");
     }
 
     #[test]
