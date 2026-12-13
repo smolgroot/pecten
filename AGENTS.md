@@ -30,3 +30,4 @@ This repository is for a Game Boy Advance / WebAssembly project. Keep the emulat
 - Do not rewrite surrounding code just to make a local patch fit a preferred style.
 - Prefer reproducible build commands and explicit configuration over ad hoc scripts.
 - When in doubt, check the project’s actual files and conventions before running commands or introducing new dependencies.
+
