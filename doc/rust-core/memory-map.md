@@ -54,14 +54,16 @@ A transfer starts when CS rises and is abandoned when CS falls. The chip takes a
 
 | Command bits | Register | Bytes |
 | --- | --- | ---: |
-| `000` | reset: clears the status register, for either value of the read bit | 0 |
+| `000` | reset: clears the status register and sets 2000-01-01 00:00:00, day of the week 0, for either value of the read bit | 0 |
 | `001` | status (control in GBATEK): bit 6 selects 24-hour mode; bits 1, 3, and 5 are stored | 1 |
 | `010` | year, month, day, day of the week, hour, minute, second | 7 |
 | `011` | hour, minute, second | 3 |
 
-Dates and times are BCD, for the years 2000-2099. The day of the week counts from Sunday as 0; the chip leaves this to the game. Hour bit 7 is set from noon in both modes, and 12-hour mode counts 0-11. Date and time reads are latched when the command ends, so one transfer shows one moment. The status register starts as `0x40`: 24-hour mode and no power failure, so games find a clock with a working battery. The other commands (alarms and test mode) do nothing and read as ones, like any bits past the end of a register. The chip's interrupt output is not modeled.
+Dates and times are BCD, for the years 2000-2099. The day of the week counts from Sunday as 0 until a game writes another one; the chip counts it apart from the date and leaves its meaning to the game. Hour bit 7 is set from noon in both modes, and 12-hour mode counts 0-11. Date and time reads are latched when the command ends, so one transfer shows one moment. The status register starts as `0x40`: 24-hour mode and no power failure, so games find a clock with a working battery. The other commands (alarms and test mode) do nothing and read as ones, like any bits past the end of a register. The chip's interrupt output is not modeled.
 
-The time is whatever the host last passed to `GbaCore::set_local_time` ([WASM Boundary](../architecture/wasm-boundary.md)). Writes to the date and time are accepted and have no effect yet, and reset does not change the date ([#51](https://github.com/smolgroot/pecten/issues/51)).
+The chip shows the local time the host last passed to `GbaCore::set_local_time` plus an offset in whole seconds ([WASM Boundary](../architecture/wasm-boundary.md)). Writing the date or time, or resetting the chip, changes only the offset, so the clock runs on from the written value as the host time advances. A write takes effect with the last bit of its last byte; a shorter transfer changes nothing. A day of the week that does not match the date is kept by adding whole 100-year calendars to the offset: each one shows the same date, one weekday earlier.
+
+Written data that does not exist is corrected as the data sheet's table 3 says: an invalid month or day becomes 1, any other invalid field 0, and a day past the end of its month the first of the next month. Unused register bits are ignored, as is the PM flag in 24-hour mode. The chip corrects an invalid second one second after the write, with a carry into the minute. Pecten shows 59 for that second, where the data sheet does not say what is read.
 
 References: the [S-3511A data sheet](https://static.datasheets.com/doc/6933194-ablic-s-3511aefs-ds.pdf) for the protocol and registers, and GBATEK for the [port](https://problemkaputt.de/gbatek.htm#gbacartioportgpio) and [how the chip is wired to it](https://problemkaputt.de/gbatek.htm#gbacartrealtimeclockrtc).
 

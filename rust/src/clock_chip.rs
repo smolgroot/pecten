@@ -4,6 +4,7 @@
 //! through it. The chip is present when the ROM contains the SDK's clock library string.
 
 use crate::state::impl_state;
+use std::ops::RangeInclusive;
 
 /// ROM offsets of the port: the data, direction, and control halfwords.
 const PORT_DATA: usize = 0xC4;
@@ -43,6 +44,10 @@ pub struct ClockChip {
     present: bool,
     /// Local date and time from the host, in seconds since 1970.
     local_time: i64,
+    /// Seconds from the host's time to the time the chip shows: what a game changes by setting
+    /// the clock.
+    offset: i64,
+    offset_dirty: bool,
     /// Levels the game puts on the lines it drives.
     data: u8,
     /// Lines driven by the game (1) or left to the chip (0).
@@ -59,16 +64,19 @@ pub struct ClockChip {
     status: u8,
 }
 
-// The ROM decides whether the chip is there, and the host owns the time.
+// The ROM decides whether the chip is there, and the host owns the time. The offset belongs to
+// the game's save, so loading a state never moves the clock back.
 impl_state!(ClockChip {
     data, direction, read_enabled, sio_output, bits, command, parameters, status,
-} skip { present, local_time });
+} skip { present, local_time, offset, offset_dirty });
 
 impl Default for ClockChip {
     fn default() -> Self {
         Self {
             present: false,
             local_time: CALENDAR_START,
+            offset: 0,
+            offset_dirty: false,
             data: 0,
             direction: 0,
             read_enabled: false,
@@ -85,6 +93,21 @@ impl Default for ClockChip {
 impl ClockChip {
     pub fn set_local_time(&mut self, seconds: i64) {
         self.local_time = seconds;
+    }
+
+    pub fn offset(&self) -> i64 {
+        self.offset
+    }
+
+    /// Restores an offset that the host stored.
+    pub fn load_offset(&mut self, seconds: i64) {
+        self.offset = seconds;
+        self.offset_dirty = false;
+    }
+
+    /// Reports whether the game changed the offset since the last call.
+    pub fn take_offset_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.offset_dirty)
     }
 
     /// The clock of a newly inserted cartridge, if it has one.
@@ -163,8 +186,15 @@ impl ClockChip {
             };
             set_bit(byte, position % 8, sio);
             self.bits += 1;
-            if self.command == COMMAND_STATUS && position == 7 {
-                self.status = self.parameters[0] & STATUS_WRITABLE;
+            // A register takes its new value with the last bit of it.
+            match (self.command, position) {
+                (COMMAND_STATUS, 7) => self.status = self.parameters[0] & STATUS_WRITABLE,
+                (COMMAND_DATE_TIME, 55) => self.set_date_time(self.parameters),
+                (COMMAND_TIME, 23) => {
+                    let [hour, minute, second, ..] = self.parameters;
+                    self.set_time([hour, minute, second]);
+                }
+                _ => {}
             }
         }
     }
@@ -188,7 +218,10 @@ impl ClockChip {
         self.parameters = [0xFF; 7];
         let date_time = self.date_time();
         match self.command & !READ {
-            COMMAND_RESET => self.status = 0,
+            COMMAND_RESET => {
+                self.status = 0;
+                self.set_date_time([0x00, 0x01, 0x01, 0, 0x00, 0x00, 0x00]);
+            }
             COMMAND_STATUS => self.parameters[0] = self.status,
             COMMAND_DATE_TIME => self.parameters = date_time,
             COMMAND_TIME => self.parameters[..3].copy_from_slice(&date_time[4..]),
@@ -196,9 +229,54 @@ impl ClockChip {
         }
     }
 
+    fn shown_time(&self) -> i64 {
+        self.local_time.saturating_add(self.offset)
+    }
+
+    fn set_date_time(&mut self, [year, month, day, weekday, hour, minute, second]: [u8; 7]) {
+        let year = from_bcd(year, 0xFF, 0..=99).unwrap_or(0);
+        let month = from_bcd(month, 0x1F, 1..=12).unwrap_or(1);
+        let day = from_bcd(day, 0x3F, 1..=31).unwrap_or(1);
+        let weekday = from_bcd(weekday, 0x07, 0..=6).unwrap_or(0);
+        let day = calendar_day(year, month, day);
+        // The chip counts the days of the week on their own, so a game can pair any of them with
+        // a date. Each whole calendar added keeps the date and moves the day of the week back
+        // by one.
+        let calendars = (day + CALENDAR_START_WEEKDAY - weekday + 3).rem_euclid(7) - 3;
+        let day = day + calendars * CALENDAR_DAYS;
+        let time = self.time_of_day([hour, minute, second]);
+        let shown = CALENDAR_START + day * SECONDS_PER_DAY + time;
+        self.change_offset(shown.saturating_sub(self.local_time));
+    }
+
+    fn set_time(&mut self, time: [u8; 3]) {
+        let shown = self.shown_time().saturating_sub(CALENDAR_START).rem_euclid(SECONDS_PER_DAY);
+        self.change_offset(self.offset.saturating_add(self.time_of_day(time) - shown));
+    }
+
+    fn change_offset(&mut self, offset: i64) {
+        self.offset_dirty |= offset != self.offset;
+        self.offset = offset;
+    }
+
+    /// Seconds since midnight of written hour, minute, and second registers.
+    fn time_of_day(&self, [hour, minute, second]: [u8; 3]) -> i64 {
+        let hour = if self.status & STATUS_24_HOUR != 0 {
+            from_bcd(hour, 0x3F, 0..=23).unwrap_or(0)
+        } else {
+            let afternoon = if hour & HOUR_PM != 0 { 12 } else { 0 };
+            from_bcd(hour, 0x3F, 0..=11).unwrap_or(0) + afternoon
+        };
+        let minute = from_bcd(minute, 0x7F, 0..=59).unwrap_or(0);
+        // The chip corrects a second that does not exist one second later, to 0 with a carry
+        // into the minute: what follows 59.
+        let second = from_bcd(second, 0x7F, 0..=59).unwrap_or(59);
+        hour * 3600 + minute * 60 + second
+    }
+
     /// Year, month, day, day of the week, hour, minute, and second, as the registers hold them.
     fn date_time(&self) -> [u8; 7] {
-        let seconds = self.local_time.saturating_sub(CALENDAR_START);
+        let seconds = self.shown_time().saturating_sub(CALENDAR_START);
         let days = seconds.div_euclid(SECONDS_PER_DAY);
         let second = seconds.rem_euclid(SECONDS_PER_DAY);
         let (year, month, day) = calendar_date(days.rem_euclid(CALENDAR_DAYS));
@@ -228,14 +306,23 @@ fn bcd(value: i64) -> u8 {
     (value / 10 * 16 + value % 10) as u8
 }
 
+/// Value of a written register, from the bits it has, if its data exists.
+fn from_bcd(register: u8, bits: u8, range: RangeInclusive<i64>) -> Option<i64> {
+    let (tens, ones) = ((register & bits) >> 4, register & bits & 0xF);
+    let value = i64::from(tens) * 10 + i64::from(ones);
+    (tens < 10 && ones < 10 && range.contains(&value)).then_some(value)
+}
+
+fn month_lengths(year: i64) -> [i64; 12] {
+    let leap_day = i64::from(year % 4 == 0);
+    [31, 28 + leap_day, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+}
+
 /// Year (0 to 99), month, and day of a day number within the chip's calendar.
 fn calendar_date(mut day: i64) -> (i64, i64, i64) {
     let mut year = 0;
     loop {
-        let leap_day = i64::from(year % 4 == 0);
-        for (month, length) in
-            [31, 28 + leap_day, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31].into_iter().enumerate()
-        {
+        for (month, length) in month_lengths(year).into_iter().enumerate() {
             if day < length {
                 return (year, month as i64 + 1, day + 1);
             }
@@ -243,4 +330,14 @@ fn calendar_date(mut day: i64) -> (i64, i64, i64) {
         }
         year += 1;
     }
+}
+
+/// Day number of a date within the chip's calendar; the inverse of `calendar_date`. A day past
+/// the end of its month counts as the first of the next month.
+fn calendar_day(year: i64, month: i64, day: i64) -> i64 {
+    let leap_days = (year + 3) / 4;
+    let lengths = month_lengths(year);
+    let month = month as usize - 1;
+    let months: i64 = lengths[..month].iter().sum();
+    year * 365 + leap_days + months + day.min(lengths[month] + 1) - 1
 }

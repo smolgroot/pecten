@@ -122,6 +122,23 @@ impl GbaCore {
         self.memory.clock.set_local_time(seconds);
     }
 
+    /// Whole seconds from the host's local time to the time the cartridge clock shows. It
+    /// changes when a game sets the clock, and belongs to the game's save: save states leave
+    /// it out.
+    pub fn clock_offset(&self) -> i64 {
+        self.memory.clock.offset()
+    }
+
+    /// Restores an offset previously returned by `clock_offset` for the same cartridge.
+    pub fn load_clock_offset(&mut self, seconds: i64) {
+        self.memory.clock.load_offset(seconds);
+    }
+
+    /// True when a game changed the clock offset since the last call.
+    pub fn take_clock_offset_dirty(&mut self) -> bool {
+        self.memory.clock.take_offset_dirty()
+    }
+
     /// Turns the mGBA debug-log registers on, for test harnesses and debuggers (off by
     /// default).
     pub fn set_debug_log_enabled(&mut self, enabled: bool) {
@@ -231,8 +248,8 @@ impl GbaCore {
         }
     }
 
-    /// Snapshots the whole machine except the ROM, the BIOS image, held keys, and the
-    /// contents of the cartridge save memory.
+    /// Snapshots the whole machine except the ROM, the BIOS image, held keys, the contents of
+    /// the cartridge save memory, and the clock offset.
     /// A state saved during the boot animation is the state the cartridge starts from.
     pub fn save_state(&self) -> Vec<u8> {
         if self.boot_intro.is_some() {
@@ -835,6 +852,20 @@ impl WasmEmulator {
     /// Sets the time the cartridge clock shows, in whole seconds; see `GbaCore::set_local_time`.
     pub fn set_local_time(&mut self, seconds: f64) {
         self.core.set_local_time(seconds as i64);
+    }
+
+    /// Whole seconds from the local time to the time the cartridge clock shows; see
+    /// `GbaCore::clock_offset`.
+    pub fn clock_offset(&self) -> f64 {
+        self.core.clock_offset() as f64
+    }
+
+    pub fn load_clock_offset(&mut self, seconds: f64) {
+        self.core.load_clock_offset(seconds as i64);
+    }
+
+    pub fn take_clock_offset_dirty(&mut self) -> bool {
+        self.core.take_clock_offset_dirty()
     }
 
     /// Reads `len` bytes of EWRAM or IWRAM at `addr`, for a debugger.
