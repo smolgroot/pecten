@@ -1,7 +1,7 @@
 //! Measures how fast the core emulates fixed workloads.
 //!
 //! ```sh
-//! cargo run --release --example bench -- [frames] [runs]
+//! cargo run --release --example bench -- [frames] [runs] [workload]
 //! ```
 //!
 //! Every workload runs for `frames` frames (default 300), `runs` times (default 7) from a fresh
@@ -10,7 +10,8 @@
 //! compare it only within one workload.
 //!
 //! The ROMs and results are also written to `rust/target/bench/`, where the browser benchmark
-//! (`pnpm run bench:browser`) reads them.
+//! (`pnpm run bench:browser`) reads them. Naming a workload runs only that one, for a profiler,
+//! and writes nothing.
 
 mod workloads;
 
@@ -39,14 +40,24 @@ fn time_run(workload: &Workload, frames: u32) -> f64 {
 fn main() -> ExitCode {
     let mut numbers = [DEFAULT_FRAMES, DEFAULT_RUNS];
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    for (index, argument) in arguments.iter().enumerate() {
-        match (numbers.get_mut(index), argument.parse()) {
-            (Some(number), Ok(value)) if value > 0 => *number = value,
-            _ => {
-                eprintln!("usage: bench [frames] [runs]");
-                return ExitCode::from(2);
+    let mut workloads = workloads();
+    let only = arguments.get(2);
+    if let Some(name) = only {
+        workloads.retain(|workload| workload.name == name);
+    }
+    let valid_numbers = numbers
+        .iter_mut()
+        .zip(&arguments)
+        .all(|(number, argument)| match argument.parse() {
+            Ok(value) if value > 0 => {
+                *number = value;
+                true
             }
-        }
+            _ => false,
+        });
+    if !valid_numbers || workloads.is_empty() || arguments.len() > 3 {
+        eprintln!("usage: bench [frames] [runs] [workload]");
+        return ExitCode::from(2);
     }
     let [frames, runs] = numbers;
 
@@ -62,7 +73,7 @@ fn main() -> ExitCode {
         "workload", "fps", "spread", "steps/frame", "ns/step"
     );
     let mut entries = Vec::new();
-    for workload in workloads() {
+    for workload in workloads {
         let mut core = GbaCore::new();
         core.load_rom(&workload.rom)
             .expect("the workloads have valid headers");
@@ -80,6 +91,9 @@ fn main() -> ExitCode {
             median * 1e9 / steps as f64,
         );
 
+        if only.is_some() {
+            return ExitCode::SUCCESS;
+        }
         let name = workload.name;
         if let Err(error) = std::fs::write(directory.join(format!("{name}.gba")), &workload.rom) {
             eprintln!("cannot write the workload {name}: {error}");

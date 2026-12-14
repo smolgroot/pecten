@@ -1,7 +1,7 @@
 // Runs the benchmark page in headless Chrome, at full speed and with the CPU slowed down 4x, and
 // prints both tables. Needs an installed Chrome or Chromium (set CHROME to its path if it is not
-// found), the release WASM build, and the results of the native benchmark.
-// Usage: pnpm run bench:browser
+// found), the release WASM build, and the results of the native benchmark for the same core.
+// Usage: pnpm run bench:browser, which produces both first.
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
@@ -9,10 +9,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
-import type { BrowserResult } from '../bench/main.ts'
 
 // Chrome's own preset for a mid-range phone.
 const PHONE_SLOWDOWN = 4
+const PAGE_LOAD_TIMEOUT_MS = 30_000
 const CHROME_PATHS = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome']
 
 const chromePath = process.env.CHROME ?? CHROME_PATHS.find((path) => existsSync(path))
@@ -59,13 +59,24 @@ async function debuggingPort(profile: string) {
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { port: 0, host: '127.0.0.1', hmr: false }, logLevel: 'error' })
 const profile = await mkdtemp(join(tmpdir(), 'pecten-bench-'))
-let chrome: ReturnType<typeof spawn> | undefined
+let stopChrome = async () => {}
 try {
   await server.listen()
   const address = server.httpServer!.address()
   if (address === null || typeof address === 'string') throw new Error('The dev server has no port')
-  chrome = spawn(chromePath, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', 'about:blank'], { stdio: 'ignore' })
-  const port = await debuggingPort(profile)
+  const chrome = spawn(chromePath, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', 'about:blank'], { stdio: 'ignore' })
+  const ended = new Promise<string>((resolve) => {
+    chrome.once('error', ({ message }) => resolve(message))
+    chrome.once('close', (code) => resolve(`exit code ${code}`))
+  })
+  stopChrome = async () => {
+    chrome.kill()
+    await ended
+  }
+  const port = await Promise.race([
+    debuggingPort(profile),
+    ended.then((reason) => { throw new Error(`Chrome did not start: ${reason}`) }),
+  ])
   const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as { type: string; webSocketDebuggerUrl: string }[]
   const send = await connect(targets.find(({ type }) => type === 'page')!.webSocketDebuggerUrl)
   const { product } = await send<{ product: string }>('Browser.getVersion')
@@ -76,27 +87,27 @@ try {
     await send('Emulation.setCPUThrottlingRate', { rate })
     await send('Page.navigate', { url: `http://127.0.0.1:${address.port}/bench/index.html` })
     // `benchmark` appears once the page's module has run.
-    const { result, exceptionDetails } = await send<{ result: { value: BrowserResult[] }; exceptionDetails?: { exception?: { description?: string } } }>('Runtime.evaluate', {
+    const { result, exceptionDetails } = await send<{ result: { value: string[][] }; exceptionDetails?: { exception?: { description?: string } } }>('Runtime.evaluate', {
       expression: `(async () => {
-        while (!window.benchmark) await new Promise((resolve) => setTimeout(resolve, 50))
-        return window.benchmark
+        const deadline = Date.now() + ${PAGE_LOAD_TIMEOUT_MS}
+        while (!window.benchmark) {
+          if (Date.now() > deadline) throw new Error('The benchmark page did not load')
+          await new Promise((resolve) => setTimeout(resolve, 50))
+        }
+        await window.benchmark
+        return [...document.querySelectorAll('tr')].map((row) => [...row.cells].map((cell) => cell.textContent))
       })()`,
       awaitPromise: true,
       returnByValue: true,
     })
     if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? 'The benchmark page failed')
     console.log(`\nCPU slowdown: ${rate}x`)
-    console.log(`${'workload'.padEnd(17)}  ${'fps'.padStart(7)}  ${'spread'.padStart(6)}  ${'ns/step'.padStart(7)}  of native`)
-    for (const { name, fps, spread, nsPerStep, ofNative } of result.value) {
-      console.log(`${name.padEnd(17)}  ${fps.toFixed(1).padStart(7)}  ${`${(spread * 100).toFixed(1)}%`.padStart(6)}  ${nsPerStep.toFixed(2).padStart(7)}  ${`${(ofNative * 100).toFixed(0)}%`.padStart(9)}`)
+    for (const [name, ...numbers] of result.value) {
+      console.log(name.padEnd(17) + numbers.map((text) => text.padStart(11)).join(''))
     }
   }
 } finally {
-  if (chrome) {
-    const closed = new Promise((resolve) => chrome!.once('close', resolve))
-    chrome.kill()
-    await closed
-  }
+  await stopChrome()
   await server.close()
   await rm(profile, { recursive: true, force: true, maxRetries: 5 })
 }

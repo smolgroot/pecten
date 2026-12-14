@@ -4,12 +4,12 @@
 import { loadPecten, type PectenModule } from '../src/wasmBridge'
 
 type Manifest = { frames: number; runs: number; workloads: { name: string; steps: number; nativeFps: number }[] }
-export type BrowserResult = { name: string; fps: number; spread: number; nsPerStep: number; ofNative: number }
+type BrowserResult = { name: string; fps: number; spread: number; nsPerStep: number; ofNative: number }
 
 declare global {
   interface Window {
-    /** Settles when the benchmark ends; scripts/bench-browser.ts waits for it. */
-    benchmark: Promise<BrowserResult[]>
+    /** Settles when the benchmark ends; scripts/bench-browser.ts waits for it and reads the table. */
+    benchmark: Promise<void>
   }
 }
 
@@ -20,7 +20,7 @@ async function fetchWorkload(file: string) {
   const response = await fetch(WORKLOADS_URL + file)
   // The dev server answers unknown paths with the app's page.
   if (!response.ok || response.headers.get('content-type')?.includes('text/html')) {
-    throw new Error(`${file} not found. Run the native benchmark first: pnpm run bench:native`)
+    throw new Error(`${file} not found. It is written by the native benchmark; use pnpm run bench:browser`)
   }
   return response
 }
@@ -53,7 +53,6 @@ async function runBenchmark() {
   try {
     const { frames, runs, workloads } = await (await fetchWorkload('manifest.json')).json() as Manifest
     const wasm = await loadPecten()
-    const results: BrowserResult[] = []
     for (const { name, steps, nativeFps } of workloads) {
       const rom = new Uint8Array(await (await fetchWorkload(`${name}.gba`)).arrayBuffer())
       // Not counted: the browser is still compiling the module's hot code.
@@ -68,12 +67,9 @@ async function runBenchmark() {
       times.sort((a, b) => a - b)
       const median = times[Math.floor(times.length / 2)]
       const fps = frames / (median / 1000)
-      const result = { name, fps, spread: (times[times.length - 1] - times[0]) / median, nsPerStep: median * 1e6 / steps, ofNative: fps / nativeFps }
-      results.push(result)
-      showResult(result)
+      showResult({ name, fps, spread: (times[times.length - 1] - times[0]) / median, nsPerStep: median * 1e6 / steps, ofNative: fps / nativeFps })
     }
     status.textContent = `Done: ${frames} frames, ${runs} runs. Full speed is 59.73 fps.`
-    return results
   } catch (error) {
     status.textContent = `Failed: ${error instanceof Error ? error.message : String(error)}`
     throw error

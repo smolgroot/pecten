@@ -15,6 +15,8 @@
 | `pnpm test` | Run the frontend tests with Vitest |
 | `pnpm lint` | Run ESLint |
 | `cargo test` (in `rust/`) | Run the Rust unit and integration tests |
+| `pnpm bench:native` | Measure [emulation speed](../rust-core/performance.md) in the native build |
+| `pnpm bench:browser` | Measure it natively and in headless Chrome |
 | `pnpm docs:dev` | Serve this documentation locally with VitePress |
 | `pnpm docs:build` | Build the documentation |
 | `pnpm boxart:fetch` | Download the featured-cartridge covers into `public/boxart/` as WebP |

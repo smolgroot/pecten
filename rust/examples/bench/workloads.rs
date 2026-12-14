@@ -1,5 +1,8 @@
 //! The benchmark's workloads. Also included by `tests/bench_workloads.rs`.
 
+#[path = "../../tests/common/mod.rs"]
+mod common;
+
 use pecten::{CpuError, GbaCore};
 
 pub struct Workload {
@@ -25,7 +28,10 @@ pub fn workloads() -> Vec<Workload> {
         synthetic("arm-loop", &ARM_LOOP),
         synthetic("thumb-loop", &THUMB_LOOP),
         synthetic("memory-copy", &MEMORY_COPY),
-        vendored("gba-tests-arm", GBA_TESTS_ARM),
+        vendored(
+            "gba-tests-arm",
+            include_bytes!("../../tests/fixtures/gba-tests/arm.gba"),
+        ),
         vendored(
             "gba-tests-thumb",
             include_bytes!("../../tests/fixtures/gba-tests/thumb.gba"),
@@ -61,16 +67,12 @@ pub fn count_steps(
     Ok(steps)
 }
 
-const GBA_TESTS_ARM: &[u8] = include_bytes!("../../tests/fixtures/gba-tests/arm.gba");
-
 /// `MEMORY_COPY` reads the first 4 KiB of the cartridge.
 const SYNTHETIC_ROM_SIZE: usize = 0x2000;
 
-/// The valid header of a vendored MIT test ROM, whose entry branch jumps to 0xC0, followed by
-/// the program. The screen stays blank, so these measure the CPU rather than drawing.
+/// The screen stays blank, so these measure the CPU rather than drawing.
 fn synthetic_rom(program: &[u32]) -> Vec<u8> {
-    let mut rom = GBA_TESTS_ARM[..0xC0].to_vec();
-    rom.extend(program.iter().flat_map(|opcode| opcode.to_le_bytes()));
+    let mut rom = common::arm_rom(program);
     rom.resize(SYNTHETIC_ROM_SIZE, 0);
     rom
 }

@@ -8,9 +8,10 @@ use workloads::{count_steps, workloads};
 
 const FRAMES: u32 = 10;
 
-/// More than any instruction in these programs takes. Skipping an idle loop or a halted CPU jumps
-/// to the next event in one step, which is hundreds of cycles away for most of a frame.
-const MAX_INSTRUCTION_CYCLES: u32 = 24;
+/// Separates instructions from skips. The longest instruction here moves eight words, which stays
+/// well below this even with the wait states of real hardware. Skipping an idle loop or a halted
+/// CPU jumps to the next event in one step, up to 1006 cycles away.
+const MAX_INSTRUCTION_CYCLES: u32 = 200;
 
 fn boot(rom: &[u8]) -> GbaCore {
     let mut core = GbaCore::new();
