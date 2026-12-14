@@ -14,6 +14,8 @@
     "preview": "vite preview",
     "boxart:fetch": "node scripts/fetch-boxart.ts",
     "bootlogo:generate": "node scripts/generate-boot-logo.ts",
+    "bench:native": "cargo run --release --manifest-path rust/Cargo.toml --example bench",
+    "bench:browser": "pnpm run wasm:build && node scripts/bench-browser.ts",
     "wasm:build": "wasm-pack build ./rust --target web --out-dir ../public/wasm --release"
   },
   "dependencies": {
