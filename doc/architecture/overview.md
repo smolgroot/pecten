@@ -183,6 +183,7 @@ The app shell owns user experience: controls, canvas presentation, input handlin
 | `keypad.ts`, `TouchControls.tsx`, `haptics.ts` | Keyboard and touch input, haptic ticks |
 | `audio.ts` | AudioWorklet output at the game speed |
 | `saveTracker.ts` | Decides when a running game's save and clock setting are stored |
+| `storedSave.ts`, `StoredSaveDialogs.tsx` | Loads the stored save at launch, and protects one that could not be loaded |
 | `localTime.ts` | Local time for the cartridge clock |
 | `backupStorage.ts`, `savedGames.ts` | IndexedDB storage for saves and states, and for the ROM library |
 | `CoverFlow.tsx`, `coverFlowMotion.ts`, `featuredGames.ts` | Home page cover flow |

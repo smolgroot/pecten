@@ -220,8 +220,9 @@ kbd { min-width: 29px; padding: 6px; border: 1px solid #4b4f45; color: #d1d4ca; 
 .mobile-only { display: none !important; }
 .details-modal .settings-modal-heading { margin-bottom: 19px; }
 /* Pinned while the modal body scrolls, so the close button stays reachable. The negative margins
-   let it span the modal's padding and cover content scrolling underneath. */
-.settings-modal-heading { position: sticky; top: 0; z-index: 1; display: flex; align-items: start; justify-content: space-between; gap: 18px; margin: -23px -23px 0; padding: 23px 23px 19px; border-bottom: 1px solid #3b3f36; background: #20221d; }
+   let it span the modal's padding and cover content scrolling underneath. Sticky offsets count from
+   inside that padding, so `top` cancels it too; zero would push the heading over the first line. */
+.settings-modal-heading { position: sticky; top: -23px; z-index: 1; display: flex; align-items: start; justify-content: space-between; gap: 18px; margin: -23px -23px 0; padding: 23px 23px 19px; border-bottom: 1px solid #3b3f36; background: #20221d; }
 .settings-modal h2 { margin: 10px 0 0; color: #eeefe9; font: 12px/1.7 var(--pixel); }
 .modal-close { width: 34px; height: 34px; display: grid; place-items: center; border: 1px solid #4b4f45; background: transparent; color: #b9beb1; cursor: pointer; }
 .modal-close:hover { border-color: var(--violet); color: var(--violet-light); }
@@ -366,6 +367,8 @@ kbd { min-width: 29px; padding: 6px; border: 1px solid #4b4f45; color: #d1d4ca; 
   .touch-play .emulator-heading { display: none; }
   .touch-play .actions-open .emulator-heading { position: absolute; z-index: 2; top: 56px; left: 0; right: 0; display: flex; justify-content: center; margin: 0; }
   .touch-play .emulator-heading-actions { max-width: calc(100% - 32px); flex-wrap: wrap; justify-content: center; padding: 6px; border: 1px solid var(--touch-border); background: color-mix(in srgb, var(--touch-bg) 88%, transparent); }
+  .touch-play .save-notice { position: absolute; z-index: 1; top: 52px; left: 50%; width: auto; margin: 0; padding: 2px 10px; white-space: nowrap; font-size: 10px; transform: translateX(-50%); }
+  .touch-play .save-notice span { display: none; }
   .touch-play .landscape-actions-toggle { position: absolute; top: 12px; left: 50%; width: 40px; height: 34px; display: grid; place-items: center; border: 1px solid var(--touch-border); border-radius: 13px; background: var(--touch-surface); color: var(--touch-label); opacity: .42; transform: translateX(-50%); cursor: pointer; -webkit-tap-highlight-color: transparent; }
   .touch-play .landscape-actions-toggle[aria-expanded="true"] { opacity: .9; }
 }
@@ -378,6 +381,7 @@ kbd { min-width: 29px; padding: 6px; border: 1px solid #4b4f45; color: #d1d4ca; 
   .touch-play .emulator-page { height: 100%; display: flex; flex-direction: column; padding: max(10px, env(safe-area-inset-top)) 0 env(safe-area-inset-bottom); }
   .touch-play .emulator-heading { justify-content: center; margin-bottom: 10px; }
   .touch-play .emulator-layout { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .touch-play .save-notice { margin-bottom: 8px; padding: 6px 12px; font-size: 10px; }
   .touch-play .play-surface { flex: 1; display: flex; flex-direction: column; }
   .touch-play .touch-controls { flex: 1; align-content: space-evenly; }
 }
@@ -408,8 +412,12 @@ kbd { min-width: 29px; padding: 6px; border: 1px solid #4b4f45; color: #d1d4ca; 
 .save-import-error { margin: 12px 0 0; color: #f08a7e; font: 11px/1.6 var(--mono); }
 .save-import-confirm { margin-top: 14px; padding: 14px; border: 1px solid #e8c87266; background: #e8c87214; }
 .save-import-confirm p { margin: 0 0 12px; color: #dde0d7; font-size: 12px; line-height: 1.6; }
+.save-import-confirm p:last-child { margin: 0; }
 .save-import-confirm div { display: flex; flex-wrap: wrap; gap: 8px; }
-.leave-modal > p { margin: 16px 0; color: #dde0d7; font-size: 13px; line-height: 1.6; }
+.save-notice { width: 100%; margin: 0 0 14px; padding: 10px 14px; border: 1px solid #e8c87266; background: #2b281c; color: #dde0d7; text-align: left; font: 12px/1.6 var(--mono); cursor: pointer; }
+.save-notice strong { color: #e8c872; }
+.leave-modal > p, .leave-modal-text > p { margin: 16px 0; color: #dde0d7; font-size: 13px; line-height: 1.6; }
+.leave-modal-text > .save-import-error { color: #f08a7e; font: 11px/1.6 var(--mono); }
 .leave-actions { display: flex; flex-direction: column; gap: 8px; }
 .leave-actions button { justify-content: center; }
 /* Chrome on Android swipes back through history when the root scroller overscrolls sideways. */

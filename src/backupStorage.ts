@@ -55,17 +55,29 @@ function isStoredBackup(value: unknown): value is StoredBackup {
     && record.data instanceof ArrayBuffer
 }
 
-/** The record as a save of this cartridge, or null when there is none; throws when it is unreadable. */
+/** A stored save that was read but cannot be used: it is corrupt or does not fit the cartridge. */
+export class RejectedSaveError extends Error {
+  /** The save memory in the record, or null when it has none. */
+  readonly data: Uint8Array | null
+
+  constructor(data: unknown) {
+    super('Stored save data is corrupt or from an incompatible version; it was not loaded.')
+    this.name = 'RejectedSaveError'
+    this.data = data instanceof ArrayBuffer && data.byteLength > 0 ? new Uint8Array(data) : null
+  }
+}
+
+/** The record as a save of this cartridge, or null when there is none; throws when it is rejected. */
 function readBackup(record: unknown, backupType: string) {
   if (record === undefined) return null
   if (!isStoredBackup(record) || record.backupType !== backupType) {
-    throw new Error('Stored save data is corrupt or from an incompatible version; it was not loaded.')
+    throw new RejectedSaveError((record as Partial<StoredBackup> | null)?.data)
   }
   // A damaged clock setting must not cost the player the save.
   return { ...record, clockOffset: Number.isSafeInteger(record.clockOffset) ? record.clockOffset as number : 0 }
 }
 
-/** Returns the stored save for a ROM, or null when there is none; throws when it is unreadable. */
+/** Returns the stored save for a ROM, or null when there is none; throws a `RejectedSaveError` when it cannot be used. */
 export async function loadBackup(romHash: string, backupType: string) {
   const database = await openDatabase()
   const record = await new Promise<unknown>((resolve, reject) => {
@@ -78,9 +90,10 @@ export async function loadBackup(romHash: string, backupType: string) {
 
 /**
  * Stores the save memory, the clock offset, or both. What is left out keeps its stored value, so
- * importing a save keeps the clock setting.
+ * importing a save keeps the clock setting. A rejected save is only replaced by new save data, and
+ * only with `replaceRejected`, which the player must have agreed to.
  */
-export async function storeBackup(romHash: string, backupType: string, changes: { data?: Uint8Array; clockOffset?: number }) {
+export async function storeBackup(romHash: string, backupType: string, changes: { data?: Uint8Array; clockOffset?: number }, { replaceRejected = false } = {}) {
   const data = changes.data?.slice().buffer as ArrayBuffer | undefined
   const database = await openDatabase()
   return new Promise<void>((resolve, reject) => {
@@ -92,8 +105,7 @@ export async function storeBackup(romHash: string, backupType: string, changes: 
       try {
         stored = readBackup(request.result, backupType)
       } catch (error) {
-        // New save data replaces an unreadable save; a clock setting alone does not.
-        if (!data) return reject(error)
+        if (!data || !replaceRejected) return reject(error)
       }
       const clockOffset = changes.clockOffset ?? stored?.clockOffset
       const record: StoredBackup = {
