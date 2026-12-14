@@ -1,32 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { loadBackup, storeBackup } from './backupStorage'
-
-/** The part of IndexedDB that the module uses, in memory. Values are cloned as a database does. */
-function fakeIndexedDB(records: Map<string, unknown>) {
-  const request = <T>(run: () => T) => {
-    const result = { result: undefined as T | undefined, onsuccess: null as (() => void) | null }
-    queueMicrotask(() => {
-      result.result = run()
-      result.onsuccess?.()
-    })
-    return result
-  }
-  const store = {
-    get: (key: string) => request(() => structuredClone(records.get(key))),
-    put: (record: { romHash: string }) => {
-      const copy = structuredClone(record)
-      return request(() => records.set(copy.romHash, copy))
-    },
-  }
-  const transaction = () => {
-    const result = { objectStore: () => store, oncomplete: null as (() => void) | null }
-    // Long after the last request of the transaction.
-    setTimeout(() => result.oncomplete?.())
-    return result
-  }
-  return { open: () => request(() => ({ transaction, close: () => undefined })) }
-}
+import { loadBackup, RejectedSaveError, storeBackup } from './backupStorage'
+import { fakeIndexedDB } from './fakeIndexedDB'
 
 const ROM = 'rom-hash'
 const DAY = 24 * 60 * 60
@@ -90,13 +65,27 @@ describe('stored saves', () => {
     expect(stored?.clockOffset).toBe(DAY)
   })
 
-  it('never replaces a save it cannot read with a clock setting alone', async () => {
-    const unreadable = { ...oldRecord(), version: 99 }
-    records.set(ROM, unreadable)
-    await expect(storeBackup(ROM, 'SRAM', { clockOffset: DAY })).rejects.toThrow('incompatible version')
-    expect(records.get(ROM)).toEqual(unreadable)
+  it('replaces a rejected save only with new save data and only when told to', async () => {
+    const rejected = { ...oldRecord(), version: 99 }
+    records.set(ROM, rejected)
+    const data = new Uint8Array([7])
+    await expect(storeBackup(ROM, 'SRAM', { data })).rejects.toThrow('incompatible version')
+    await expect(storeBackup(ROM, 'SRAM', { clockOffset: DAY }, { replaceRejected: true })).rejects.toThrow('incompatible version')
+    expect(records.get(ROM)).toEqual(rejected)
 
-    await storeBackup(ROM, 'SRAM', { data: new Uint8Array([7]), clockOffset: DAY })
+    await storeBackup(ROM, 'SRAM', { data, clockOffset: DAY }, { replaceRejected: true })
     expect(await load()).toMatchObject({ data: [7], clockOffset: DAY })
+  })
+  it.each([
+    ['an unknown version', { ...oldRecord(), version: 99 }, [1, 2, 3]],
+    ['another save type', { ...oldRecord(), backupType: 'EEPROM' }, [1, 2, 3]],
+    ['no save data', { ...oldRecord(), version: 99, data: new ArrayBuffer(0) }, null],
+    ['damaged save data', { ...oldRecord(), data: 'text' }, null],
+    ['null', null, null],
+  ])('rejects a record with %s and hands over the save data it contains', async (_, record, data) => {
+    records.set(ROM, record)
+    const error = await loadBackup(ROM, 'SRAM').catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(RejectedSaveError)
+    expect((error as RejectedSaveError).data).toEqual(data && new Uint8Array(data))
   })
 })

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent } from 'react'
 import { ArrowDownToLine, ArrowLeft, Blend, BookOpen, ChevronRight, Clock, CodeXml, Download, Feather, Gamepad2, Grid3x3, HardDrive, House, Info, Menu, Palette, Pause, Play, Rabbit, Rocket, Save, Search, Settings, Square, Star, Upload, Trash2, Turtle, VibrateOff, Volume2, VolumeX, X, Zap, type LucideProps } from 'lucide-react'
 import { Link, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { loadPecten, type PectenEmulator } from './wasmBridge'
@@ -6,6 +6,8 @@ import { deleteSavedGame, getSavedGames, saveGame, setSavedGameFavorite, updateS
 import { localTimeSeconds } from './localTime'
 import { SaveTracker } from './saveTracker'
 import { deleteSuspendState, hashRom, loadBackup, loadStates, loadSuspendState, STATE_SLOTS, storeBackup, storeState, SUSPEND_SLOT, validateSaveFile, type StoredState } from './backupStorage'
+import { LaunchCancelledError, loadStoredSave, SaveSession, type SaveProblem, type SaveProblemAnswer } from './storedSave'
+import { LaunchSaveDialog, ReplaceSaveDialog } from './StoredSaveDialogs'
 import { useLeaveGuard } from './leaveGuard'
 import { attachKeyboard } from './keypad'
 import { TouchControls } from './TouchControls'
@@ -19,7 +21,8 @@ import { CoverFlow } from './CoverFlow'
 import { addPlayTime, formatPlayTime, getAllPlayTimes, getPlayTime } from './playStats'
 import { arrangeLibrary, type LibraryFilter, type LibrarySort } from './libraryView'
 
-type ActiveGame = { launchId: number; name: string; status: string; pixels: Uint8ClampedArray; emulator: PectenEmulator; rom: Uint8Array; romHash: string; backupType: string }
+type ActiveGame = { launchId: number; name: string; status: string; pixels: Uint8ClampedArray; emulator: PectenEmulator; rom: Uint8Array; romHash: string; backupType: string; saves: SaveSession }
+type LaunchQuestion = { name: string; problem: SaveProblem }
 type Toast = { id: number; message: string; tone: 'info' | 'error' }
 const TOAST_DURATION_MS = 2500
 const PLAY_TIME_TICK_MS = 1000
@@ -142,6 +145,18 @@ function fileToImage(pixels: Uint8ClampedArray) {
   return canvas.toDataURL('image/png')
 }
 
+function downloadSave(name: string, data: Uint8Array) {
+  const url = URL.createObjectURL(new Blob([data.slice().buffer], { type: 'application/octet-stream' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${name}.sav`
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+// What the play page shows before a game is loaded, when there is no save to protect.
+const NO_SAVE_SESSION = new SaveSession('', 'none')
+
 function hasVisibleVideo(pixels: Uint8ClampedArray) {
   for (let index = 0; index < pixels.length; index += 4) {
     if (pixels[index] !== 0 || pixels[index + 1] !== 0 || pixels[index + 2] !== 0) return true
@@ -205,6 +220,8 @@ function App() {
   const [savedGames, setSavedGames] = useState<SavedGame[]>([])
   const [appStatus, setAppStatus] = useState('Initializing WebAssembly')
   const [romLoadLog, setRomLoadLog] = useState<string | null>(null)
+  const [launchQuestion, setLaunchQuestion] = useState<LaunchQuestion | null>(null)
+  const launchAnswerRef = useRef<((answer: SaveProblemAnswer) => void) | null>(null)
   const [settings, setSettings] = useState<EmulatorSettings>(readSettings)
 
   function updateSettings(nextSettings: EmulatorSettings) {
@@ -237,9 +254,25 @@ function App() {
     }
   }, [])
 
+  /** Asks the player about a save that could not be loaded. A launch that is still asking is cancelled. */
+  function askAboutSave(name: string, problem: SaveProblem) {
+    launchAnswerRef.current?.('cancel')
+    return new Promise<SaveProblemAnswer>((resolve) => {
+      launchAnswerRef.current = resolve
+      setLaunchQuestion({ name, problem })
+    })
+  }
+
+  function answerLaunchQuestion(answer: SaveProblemAnswer) {
+    launchAnswerRef.current?.(answer)
+    launchAnswerRef.current = null
+    setLaunchQuestion(null)
+  }
+
   /**
    * With `resume`, continues from the snapshot taken when this ROM last stopped, if there is one.
-   * `importedSave` replaces the stored save. On failure the previous game keeps running and saving.
+   * `importedSave` replaces the stored save. When the launch fails, or the
+   * player cancels it because the stored save cannot be loaded, the previous game goes on.
    */
   async function executeRom(rom: Uint8Array, name: string, { resume = false, importedSave }: { resume?: boolean; importedSave?: Uint8Array } = {}) {
     const wasm = await loadPecten()
@@ -248,6 +281,7 @@ function App() {
     const emulator = wasm.create_emulator(rom, !settings.skipStartupSplash)
     let pixels: Uint8ClampedArray
     let romHash: string
+    let saves: SaveSession
     let saveStatus = ''
     const backupType = emulator.backup_type()
     const previousSaves = saveTrackerRef.current
@@ -258,21 +292,22 @@ function App() {
       if (importedSave) previousSaves?.hold()
       else if (activeGame?.romHash === romHash) previousSaves?.flush()
       let backupSavedAt = 0
-      try {
-        // Cartridges without save memory can still have a clock setting.
-        const stored = await loadBackup(romHash, backupType)
-        if (stored) {
-          emulator.load_clock_offset(stored.clockOffset)
-          if (stored.data.byteLength > 0 && !importedSave) {
-            emulator.load_backup(new Uint8Array(stored.data))
-            backupSavedAt = stored.savedAt
-            saveStatus = `, ${backupType} save loaded`
-          }
+      if (importedSave) {
+        try {
+          const stored = await loadBackup(romHash, backupType)
+          if (stored) emulator.load_clock_offset(stored.clockOffset)
+        } catch (error) {
+          // The player has agreed to replace the stored save; only its clock setting is missing here.
+          console.warn('Could not read the clock setting', error)
         }
-      } catch (error) {
-        saveStatus = `, ${describeError(error).message}`
+        emulator.load_backup(importedSave)
+        saves = new SaveSession(romHash, backupType)
+      } else {
+        const loaded = await loadStoredSave(emulator, romHash, backupType, (problem) => askAboutSave(name, problem))
+        saves = loaded.saves
+        backupSavedAt = loaded.savedAt
+        if (loaded.status) saveStatus = `, ${loaded.status}`
       }
-      if (importedSave) emulator.load_backup(importedSave)
       if (resume) {
         try {
           const suspended = await loadSuspendState(romHash)
@@ -291,7 +326,7 @@ function App() {
         // A snapshot keeps the game's memory from before the import, which would overwrite it.
         await deleteSuspendState(romHash)
         // Stored last, so a failed import leaves the previous save in place.
-        await storeBackup(romHash, backupType, { data: importedSave })
+        await storeBackup(romHash, backupType, { data: importedSave }, { replaceRejected: true })
       }
     } catch (error) {
       emulator.free()
@@ -302,7 +337,7 @@ function App() {
     if (emulatorRef.current) retiredEmulatorsRef.current.push(emulatorRef.current)
     emulatorRef.current = emulator
     const status = `${info}: ${hasVisibleVideo(pixels) ? 'running' : 'no video output yet'}${saveStatus}`
-    setActiveGame({ launchId: ++launchIdRef.current, name, status, pixels, emulator, rom, romHash, backupType })
+    setActiveGame({ launchId: ++launchIdRef.current, name, status, pixels, emulator, rom, romHash, backupType, saves })
     setAppStatus(status)
     return pixels
   }
@@ -338,6 +373,7 @@ function App() {
       setRomLoadLog(null)
       navigate('/play')
     } catch (error) {
+      if (error instanceof LaunchCancelledError) return setAppStatus(error.message)
       const detail = describeError(error)
       const message = detail.message || 'Unknown error'
       const log = [
@@ -438,6 +474,7 @@ function App() {
       </footer>
       {/* Kept off the play screen so it never covers the game or the touch controls. */}
       <InstallPrompt hidden={pathname === '/play'} />
+      {launchQuestion && <LaunchSaveDialog {...launchQuestion} onAnswer={answerLaunchQuestion} onDownload={(data) => downloadSave(launchQuestion.name, data)} />}
     </div>
   )
 }
@@ -522,6 +559,10 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
   const discardSuspendRef = useRef(false)
   const runtimeErrorRef = useRef<string | null>(null)
   const showToast = useCallback((message: string, tone: Toast['tone'] = 'info') => setToast({ id: Date.now(), message, tone }), [])
+  const saves = game?.saves ?? NO_SAVE_SESSION
+  const savePhase = useSyncExternalStore(saves.subscribe, saves.getPhase)
+  const saveProtected = savePhase !== 'open'
+  const hasWithheldSave = savePhase === 'asking' || savePhase === 'declined'
 
   useEffect(() => {
     if (!toast) return
@@ -589,13 +630,22 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
 
   function downloadSaveFile() {
     if (!game) return
-    const data = game.emulator.backup_data()
-    const url = URL.createObjectURL(new Blob([data.slice().buffer], { type: 'application/octet-stream' }))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `${game.name}.sav`
-    link.click()
-    URL.revokeObjectURL(url)
+    downloadSave(game.name, game.emulator.backup_data())
+  }
+
+  /** Resolves to whether the game's save is now the stored one. */
+  async function replaceStoredSave() {
+    if (!game) return false
+    try {
+      await game.saves.replace(game.emulator)
+      showToast('Game saved')
+      return true
+    } catch (error) {
+      // Not asked again at once; the Saves dialog still offers it.
+      game.saves.decline()
+      showToast(`Could not store save data: ${describeError(error).message}`, 'error')
+      return false
+    }
   }
 
   async function chooseSaveFile(event: ChangeEvent<HTMLInputElement>) {
@@ -664,6 +714,8 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
     if (!game) return
     const suspend = () => {
       if (discardSuspendRef.current || runtimeErrorRef.current) return
+      // Resuming it on top of the stored save would let the next in-game save replace that unasked.
+      if (game.saves.getPhase() !== 'open') return
       let data: Uint8Array
       try {
         data = game.emulator.save_state()
@@ -710,7 +762,7 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
       last = now
       // A long gap means the device slept or the timer was throttled; do not count it.
       if (elapsed > PLAY_TIME_TICK_MS * 3) return
-      if (pausedRef.current || runtimeErrorRef.current || document.visibilityState !== 'visible') return
+      if (pausedRef.current || game.saves.getPhase() === 'asking' || runtimeErrorRef.current || document.visibilityState !== 'visible') return
       addPlayTime(game.name, elapsed)
     }
     const timer = window.setInterval(tick, PLAY_TIME_TICK_MS)
@@ -778,7 +830,8 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
     const tracker = new SaveTracker(game.emulator, (changes) => {
       // Taken now: the canvas is gone once the page has unmounted.
       const screenshot = canvasRef.current ? fileToImage(game.emulator.frame()) : undefined
-      void storeBackup(game.romHash, game.backupType, changes).then(() => {
+      void game.saves.store(changes).then((stored) => {
+        if (!stored) return
         showToast(changes.data ? 'Game saved' : 'Clock setting saved')
         if (screenshot) onSnapshot(game.name, screenshot)
       }).catch((error: unknown) => {
@@ -826,7 +879,8 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
     let nextFrameAt: number | null = null
     const advanceFrame = (timestamp: number) => {
       if (!running) return
-      if (pausedRef.current) {
+      // The question about replacing the stored save pauses the game too.
+      if (pausedRef.current || game.saves.getPhase() === 'asking') {
         // Resume on the next animation frame instead of catching up on paused time.
         nextFrameAt = null
       } else {
@@ -900,6 +954,7 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
   return (
     <section className={showActions ? 'emulator-page actions-open' : 'emulator-page'}>
       <div className="emulator-heading"><div className="emulator-title"><h1 title={game.name}>{game.name}</h1></div><div className="emulator-heading-actions" onClick={() => setShowActions(false)}><button className="secondary-button" onClick={requestLeave} aria-label="Home" title="Home"><House size={17} /> Home</button><button className="secondary-button" onClick={togglePause} disabled={Boolean(runtimeError)} aria-pressed={paused}>{paused ? <Play size={17} /> : <Pause size={17} />} {paused ? 'Resume' : 'Pause'}</button><button className="secondary-button" onClick={() => onSettingsChange({ ...settings, touchControls: !settings.touchControls })} aria-pressed={settings.touchControls} aria-label="Touch controls" title="Touch controls"><Gamepad2 size={17} /> Touch</button><button className="secondary-button mobile-only" onClick={() => setShowDetails(true)} aria-label="Details" title="Details"><Info size={17} /> Details</button><button className="secondary-button" onClick={openSaves}><Save size={17} /> Saves</button><button className="secondary-button" onClick={() => setShowSettings(true)}><Settings size={17} /> Settings</button></div></div>
+      {saveProtected && <button type="button" className="save-notice" onClick={openSaves}><strong>Progress is not being stored.</strong> <span>The stored save could not be loaded.</span></button>}
       <div className="emulator-layout">
         <div className={`play-surface${settings.touchControls ? ' has-touch-controls' : ''}`}>
           <div className="screen-well"><canvas key={usesWebGl(settings.shader) ? 'webgl' : '2d'} ref={canvasRef} width={240} height={160} />
@@ -922,14 +977,18 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
       {showLeave && <div className="settings-backdrop" role="presentation" onMouseDown={keepPlaying}>
         <section className="settings-modal leave-modal" role="dialog" aria-modal="true" aria-labelledby="leave-title" onMouseDown={(event) => event.stopPropagation()}>
           <div className="settings-modal-heading"><div><p className="eyebrow">PAUSED</p><h2 id="leave-title">Leave game?</h2></div><button className="modal-close" onClick={keepPlaying} aria-label="Keep playing"><X size={18} /></button></div>
-          <p>Your progress is kept: next time you open {game.name}, it resumes right here.</p>
+          {saveProtected
+            ? <p>Progress from this session will be lost, because the stored save of {game.name} could not be loaded and is being kept.</p>
+            : <p>Your progress is kept: next time you open {game.name}, it resumes right here.</p>}
           <div className="leave-actions">
             <button type="button" className="primary-button" onClick={keepPlaying} autoFocus><Play size={17} /> Keep playing</button>
-            <button type="button" className="secondary-button" onClick={() => leaveGame(true)}><House size={17} /> Leave</button>
-            <button type="button" className="secondary-button" onClick={() => leaveGame(false)}>Leave and restart from the last in-game save</button>
+            {hasWithheldSave && <button type="button" className="secondary-button" onClick={() => void replaceStoredSave().then((replaced) => { if (replaced) leaveGame(true) })}>Replace the stored save and leave</button>}
+            <button type="button" className="secondary-button" onClick={() => leaveGame(true)}><House size={17} /> {saveProtected ? 'Leave without keeping progress' : 'Leave'}</button>
+            {!saveProtected && <button type="button" className="secondary-button" onClick={() => leaveGame(false)}>Leave and restart from the last in-game save</button>}
           </div>
         </section>
       </div>}
+      {savePhase === 'asking' && !showLeave && <ReplaceSaveDialog name={game.name} onReplace={() => void replaceStoredSave()} onKeep={() => saves.decline()} />}
       {toast && <div key={toast.id} className={`toast toast-${toast.tone}`} role={toast.tone === 'error' ? 'alert' : 'status'}>{toast.message}</div>}
       {showSaves && <div className="settings-backdrop" role="presentation" onMouseDown={() => setShowSaves(false)}>
         <section className="settings-modal saves-modal" role="dialog" aria-modal="true" aria-labelledby="saves-title" onMouseDown={(event) => event.stopPropagation()}>
@@ -953,15 +1012,19 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
             </div>
           </div>
           <div className="saves-section">
-            <span><strong>Save file</strong><small>{game.backupType === 'none' ? 'This cartridge has no save memory.' : `The game's own ${game.backupType} save is stored automatically whenever the game saves. Loading a state never changes it.`}</small></span>
+            <span><strong>Save file</strong><small>{game.backupType === 'none' ? 'This cartridge has no save memory.' : saveProtected ? `The game's own ${game.backupType} save. Loading a state never changes it.` : `The game's own ${game.backupType} save is stored automatically whenever the game saves. Loading a state never changes it.`}</small></span>
             <div className="save-file-actions">
               <button type="button" className="secondary-button" disabled={game.emulator.backup_data().length === 0} onClick={downloadSaveFile}><Download size={16} /> Download .sav</button>
               <button type="button" className="secondary-button" disabled={game.backupType === 'none'} onClick={() => importInputRef.current?.click()}><Upload size={16} /> Import .sav</button>
               <input ref={importInputRef} className="file-input" type="file" accept=".sav,application/octet-stream" onChange={(event) => void chooseSaveFile(event)} />
             </div>
+            {saveProtected && <div className="save-import-confirm">
+              <p>The stored save could not be loaded when the game started. It is being kept, so nothing from this session is stored. {hasWithheldSave ? 'You can replace it with the save the game has written since.' : 'Once the game saves, you can replace it.'}</p>
+              {hasWithheldSave && <div><button type="button" className="secondary-button" onClick={() => void replaceStoredSave()}>Replace the stored save</button></div>}
+            </div>}
             {importError && <p className="save-import-error" role="alert">{importError}</p>}
             {pendingImport && <div className="save-import-confirm" role="alert">
-              <p>Replace this game's save with <strong>{pendingImport.name}</strong>? The game restarts to read it, and unsaved progress since its last save is lost.</p>
+              <p>Replace this game's save with <strong>{pendingImport.name}</strong>? The game restarts to read it, and unsaved progress since its last save is lost.{saveProtected && ' The stored save that could not be loaded is replaced for good.'}</p>
               <div><button type="button" className="primary-button" onClick={() => void importSaveFile()}>Replace and restart</button><button type="button" className="secondary-button" onClick={() => setPendingImport(null)}>Cancel</button></div>
             </div>}
           </div>
