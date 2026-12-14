@@ -19,6 +19,20 @@ This repository is for a Game Boy Advance / WebAssembly project. Keep the emulat
 3. Validate with the repo’s existing commands for the affected area.
 4. Keep documentation concise and link to higher-level docs rather than duplicating them.
 
+## Backlog
+
+The backlog is [GitHub issues](https://github.com/smolgroot/pecten/issues). The pinned [Roadmap](https://github.com/smolgroot/pecten/issues/44) gives the order of work.
+
+For each story:
+
+1. Settle its open decisions and identify the focused test that will validate it.
+2. Implement the smallest coherent behavior slice and add tests alongside it.
+3. Run the relevant Rust tests (`cargo test` in `rust/`) or frontend tests (`pnpm test`), then the production build when the WASM boundary changes.
+4. Update the issue's acceptance criteria and the relevant architecture docs.
+5. Close it only when every acceptance criterion is verifiably met.
+
+A passing test suite does not imply general commercial-ROM compatibility. Do not claim a game boots unless it has been tested and its behavior is documented.
+
 ## Documentation guidance
 
 - Do not duplicate existing project documentation. Prefer links to docs in the repo when they already explain architecture or build steps.
@@ -30,3 +44,17 @@ This repository is for a Game Boy Advance / WebAssembly project. Keep the emulat
 - Do not rewrite surrounding code just to make a local patch fit a preferred style.
 - Prefer reproducible build commands and explicit configuration over ad hoc scripts.
 - When in doubt, check the project’s actual files and conventions before running commands or introducing new dependencies.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs are GitHub issues in `smolgroot/pecten`, managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default roles, each label equal to its name. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
