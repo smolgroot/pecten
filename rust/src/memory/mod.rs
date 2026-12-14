@@ -760,8 +760,9 @@ impl MemoryMap {
 
     /// Backing bytes and index for an aligned access of `width` bytes to memory without
     /// side effects: work RAM, palette, VRAM, OAM, and (for reads) loaded cartridge ROM below
-    /// the EEPROM window and outside the readable clock port. `None` sends the access down the byte-wise path. The regions are
-    /// mirrored on boundaries of at least 4 bytes, so an aligned access never straddles one.
+    /// the EEPROM window and outside the readable clock port. `None` sends the access down the
+    /// byte-wise path. The regions are mirrored on boundaries of at least 4 bytes, so an aligned
+    /// access never straddles one.
     #[inline(always)]
     fn plain_memory(&self, addr: u32, width: usize, cartridge: bool) -> Option<(&[u8], usize)> {
         let offset = addr as usize;
