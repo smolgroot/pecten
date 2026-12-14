@@ -34,7 +34,7 @@ A save state restores the game exactly where you were, including the music, even
 Loading a state never changes the game save. If you load an old state and then save in-game, the in-game save is overwritten as usual.
 
 ::: warning
-Save states can be rejected after an update of Pecten that changes the snapshot format. Keep important progress in a game save too. A rejected state shows an error and leaves the running game untouched.
+Save states from earlier versions of Pecten do not load after an update that changes the snapshot format. A rejected state shows the reason and leaves the running game untouched. If the [automatic snapshot](#resume-where-you-left-off) is rejected, the game starts from its in-game save. In-game saves keep working after an update, so keep important progress in one.
 :::
 
 ## Resume where you left off

@@ -39,7 +39,7 @@ LDMFD sp!, {r0-r3, r12, lr}
 SUBS  pc, lr, #4
 ```
 
-The image is not part of save states. Only code running inside the BIOS reads the image. Other reads return the BIOS latch, the last opcode the BIOS prefetched: `0xE129F000` after boot, `0xE3A02004` after any `SWI`, and the dispatcher's own opcodes after an IRQ. The latch is not saved in save states, so a restored state reads the boot value until the next BIOS call or IRQ.
+The image is not part of save states. Only code running inside the BIOS reads the image. Other reads return the BIOS latch, the last opcode the BIOS prefetched: `0xE129F000` after boot, `0xE3A02004` after any `SWI`, and the dispatcher's own opcodes after an IRQ. Save states include the latch, so a restored game reads the same value as in an uninterrupted run.
 
 ## Boot animation
 
