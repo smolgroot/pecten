@@ -3,6 +3,8 @@ import { ArrowDownToLine, ArrowLeft, Blend, BookOpen, ChevronRight, Clock, CodeX
 import { Link, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { loadPecten, type PectenEmulator } from './wasmBridge'
 import { deleteSavedGame, getSavedGames, saveGame, setSavedGameFavorite, updateSavedGameScreenshot, type SavedGame } from './savedGames'
+import { localTimeSeconds } from './localTime'
+import { SaveTracker } from './saveTracker'
 import { deleteSuspendState, hashRom, loadBackup, loadStates, loadSuspendState, STATE_SLOTS, storeBackup, storeState, SUSPEND_SLOT, validateSaveFile, type StoredState } from './backupStorage'
 import { useLeaveGuard } from './leaveGuard'
 import { attachKeyboard } from './keypad'
@@ -21,7 +23,7 @@ type ActiveGame = { launchId: number; name: string; status: string; pixels: Uint
 type Toast = { id: number; message: string; tone: 'info' | 'error' }
 const TOAST_DURATION_MS = 2500
 const PLAY_TIME_TICK_MS = 1000
-type SaveFlushRef = { current: (() => void) | null }
+type SaveTrackerRef = { current: SaveTracker | null }
 const DOCS_URL = '/docs/'
 const SOURCE_URL = 'https://github.com/smolgroot/pecten'
 const GBA_FRAME_DURATION_MS = (1000 * 280_896) / 16_777_216
@@ -33,8 +35,6 @@ const MAX_FRAMES_PER_CALLBACK = 6
 // Named before the rename to Pecten; kept so stored data stays readable.
 const SETTINGS_STORAGE_KEY = 'gba-wasm.settings'
 const KEYBOARD_CONTROLS = [['←↑↓→', 'D-PAD'], ['X', 'A'], ['Z', 'B'], ['A', 'L'], ['S', 'R'], ['ENTER', 'START'], ['SHIFT', 'SELECT'], ['P', 'PAUSE']]
-// Games write saves over several frames; persist once writes have stopped for this long.
-const SAVE_QUIET_FRAMES = 30
 // The game save and the suspend snapshot are written in the same event when play stops; a game save
 // newer than the snapshot by more than this happened after it, so the snapshot would undo it.
 const SUSPEND_CLOCK_TOLERANCE_MS = 2000
@@ -197,7 +197,7 @@ function App() {
   // Replaced emulators stay alive until the page that drives them has unmounted, so its frame
   // loop and save tracking can never call into freed WebAssembly memory.
   const retiredEmulatorsRef = useRef<PectenEmulator[]>([])
-  const flushSaveRef = useRef<(() => void) | null>(null)
+  const saveTrackerRef = useRef<SaveTracker | null>(null)
   const launchIdRef = useRef(0)
   const navigate = useNavigate()
   const { pathname } = useLocation()
@@ -226,19 +226,22 @@ function App() {
     void getSavedGames().then((games) => {
       if (mounted) setSavedGames(games)
     })
-    const flushSave = flushSaveRef
+    const saveTracker = saveTrackerRef
     const retiredEmulators = retiredEmulatorsRef
     return () => {
       mounted = false
-      flushSave.current?.()
+      saveTracker.current?.close()
       emulatorRef.current?.free()
       emulatorRef.current = null
       for (const emulator of retiredEmulators.current.splice(0)) emulator.free()
     }
   }, [])
 
-  /** With `resume`, continues from the snapshot taken when this ROM last stopped, if there is one. */
-  async function executeRom(rom: Uint8Array, name: string, resume = false) {
+  /**
+   * With `resume`, continues from the snapshot taken when this ROM last stopped, if there is one.
+   * `importedSave` replaces the stored save. On failure the previous game keeps running and saving.
+   */
+  async function executeRom(rom: Uint8Array, name: string, { resume = false, importedSave }: { resume?: boolean; importedSave?: Uint8Array } = {}) {
     const wasm = await loadPecten()
     const info = wasm.inspect_rom(rom)
     // Restoring a suspended state below cancels the boot animation.
@@ -247,22 +250,29 @@ function App() {
     let romHash: string
     let saveStatus = ''
     const backupType = emulator.backup_type()
+    const previousSaves = saveTrackerRef.current
     try {
       romHash = await hashRom(rom)
+      // The same ROM may still be running: store what it has changed before reading it back.
+      // From here on, nothing it changes may overwrite an imported save.
+      if (importedSave) previousSaves?.hold()
+      else if (activeGame?.romHash === romHash) previousSaves?.flush()
       let backupSavedAt = 0
-      // EEPROM size is only known once the game runs, so check the type, not the data.
-      if (backupType !== 'none') {
-        try {
-          const stored = await loadBackup(romHash, backupType)
-          if (stored) {
+      try {
+        // Cartridges without save memory can still have a clock setting.
+        const stored = await loadBackup(romHash, backupType)
+        if (stored) {
+          emulator.load_clock_offset(stored.clockOffset)
+          if (stored.data.byteLength > 0 && !importedSave) {
             emulator.load_backup(new Uint8Array(stored.data))
             backupSavedAt = stored.savedAt
             saveStatus = `, ${backupType} save loaded`
           }
-        } catch (error) {
-          saveStatus = `, ${describeError(error).message}`
         }
+      } catch (error) {
+        saveStatus = `, ${describeError(error).message}`
       }
+      if (importedSave) emulator.load_backup(importedSave)
       if (resume) {
         try {
           const suspended = await loadSuspendState(romHash)
@@ -275,12 +285,20 @@ function App() {
           saveStatus += `, could not resume: ${describeError(error).message}`
         }
       }
+      emulator.set_local_time(localTimeSeconds())
       pixels = emulator.step_frame()
+      if (importedSave) {
+        // A snapshot keeps the game's memory from before the import, which would overwrite it.
+        await deleteSuspendState(romHash)
+        // Stored last, so a failed import leaves the previous save in place.
+        await storeBackup(romHash, backupType, { data: importedSave })
+      }
     } catch (error) {
       emulator.free()
+      previousSaves?.resume()
       throw error
     }
-    flushSaveRef.current?.()
+    saveTrackerRef.current?.close()
     if (emulatorRef.current) retiredEmulatorsRef.current.push(emulatorRef.current)
     emulatorRef.current = emulator
     const status = `${info}: ${hasVisibleVideo(pixels) ? 'running' : 'no video output yet'}${saveStatus}`
@@ -306,7 +324,7 @@ function App() {
       const name = file.name.replace(/\.(gba|bin)$/i, '')
       stage = 'validating and executing ROM'
       setRomLoadLog(null)
-      const pixels = await executeRom(rom, name, true)
+      const pixels = await executeRom(rom, name, { resume: true })
       stage = 'saving game to local library'
       const game: SavedGame = {
         id: crypto.randomUUID(),
@@ -336,19 +354,15 @@ function App() {
     }
   }
 
-  /** Boots the running cartridge again, for example so it reads an imported save. */
-  async function restartGame(game: ActiveGame, message: string) {
-    try {
-      await executeRom(game.rom, game.name)
-      setAppStatus(message)
-    } catch (error) {
-      setAppStatus(describeError(error).message)
-    }
+  /** Replaces the game's save and boots the cartridge again, because games read their save at boot. */
+  async function importSave(game: ActiveGame, fileName: string, data: Uint8Array) {
+    await executeRom(game.rom, game.name, { importedSave: data })
+    setAppStatus(`Imported ${fileName}; the game restarted with it`)
   }
 
   async function resumeGame(game: SavedGame) {
     try {
-      await executeRom(new Uint8Array(game.rom), game.name, true)
+      await executeRom(new Uint8Array(game.rom), game.name, { resume: true })
       navigate('/play')
     } catch (error) {
       setAppStatus(error instanceof Error ? error.message : 'Could not resume this game')
@@ -412,7 +426,7 @@ function App() {
       <main>
         <Routes>
           <Route path="/" element={<HomePage savedGames={savedGames} onLoad={triggerLoad} onResume={resumeGame} onQuickStart={quickStart} />} />
-          <Route path="/play" element={<EmulatorPage key={activeGame?.launchId ?? 'empty'} game={activeGame} status={appStatus} errorLog={romLoadLog} settings={settings} onSettingsChange={updateSettings} onLoad={triggerLoad} onRuntimeError={setAppStatus} flushSaveRef={flushSaveRef} onRestart={restartGame} onSnapshot={updateLibraryScreenshot} />} />
+          <Route path="/play" element={<EmulatorPage key={activeGame?.launchId ?? 'empty'} game={activeGame} status={appStatus} errorLog={romLoadLog} settings={settings} onSettingsChange={updateSettings} onLoad={triggerLoad} onRuntimeError={setAppStatus} saveTrackerRef={saveTrackerRef} onImportSave={importSave} onSnapshot={updateLibraryScreenshot} />} />
           <Route path="/saved-games" element={<SavedGamesPage games={savedGames} onResume={resumeGame} onRemove={removeGame} onToggleFavorite={toggleFavorite} />} />
           <Route path="*" element={<HomePage savedGames={savedGames} onLoad={triggerLoad} onResume={resumeGame} onQuickStart={quickStart} />} />
         </Routes>
@@ -480,7 +494,7 @@ function HomePage({ savedGames, onLoad, onResume, onQuickStart }: { savedGames: 
   )
 }
 
-function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLoad, onRuntimeError, flushSaveRef, onRestart, onSnapshot }: { game: ActiveGame | null; status: string; errorLog: string | null; settings: EmulatorSettings; onSettingsChange: (settings: EmulatorSettings) => void; onLoad: () => void; onRuntimeError: (status: string) => void; flushSaveRef: SaveFlushRef; onRestart: (game: ActiveGame, message: string) => Promise<void>; onSnapshot: (name: string, screenshot: string) => void }) {
+function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLoad, onRuntimeError, saveTrackerRef, onImportSave, onSnapshot }: { game: ActiveGame | null; status: string; errorLog: string | null; settings: EmulatorSettings; onSettingsChange: (settings: EmulatorSettings) => void; onLoad: () => void; onRuntimeError: (status: string) => void; saveTrackerRef: SaveTrackerRef; onImportSave: (game: ActiveGame, fileName: string, data: Uint8Array) => Promise<void>; onSnapshot: (name: string, screenshot: string) => void }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const rendererRef = useRef<ScreenRenderer | null>(null)
   // The frame loop reads the ref, so pausing does not restart (and repaint) the loop.
@@ -597,13 +611,9 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
   async function importSaveFile() {
     if (!game || !pendingImport) return
     try {
-      // Persist (and stop tracking) the current save first, so it cannot overwrite the import.
-      flushSaveRef.current?.()
-      // A snapshot keeps the game's memory from before the import, which would overwrite it.
+      // The replaced game must not leave a new snapshot behind either.
       discardSuspendRef.current = true
-      await deleteSuspendState(game.romHash)
-      await storeBackup(game.romHash, game.backupType, pendingImport.data)
-      await onRestart(game, `Imported ${pendingImport.name}; the game restarted with it`)
+      await onImportSave(game, pendingImport.name, pendingImport.data)
     } catch (error) {
       discardSuspendRef.current = false
       setImportError(`Could not import: ${describeError(error).message}`)
@@ -764,55 +774,36 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
   }, [game, settings.sound, onRuntimeError])
 
   useEffect(() => {
-    if (!game || game.backupType === 'none') return
-    let savePending = false
-    let quietFrames = 0
-    const flushSave = () => {
-      if (!savePending) return
-      savePending = false
-      const data = game.emulator.backup_data()
+    if (!game) return
+    const tracker = new SaveTracker(game.emulator, (changes) => {
       // Taken now: the canvas is gone once the page has unmounted.
       const screenshot = canvasRef.current ? fileToImage(game.emulator.frame()) : undefined
-      void storeBackup(game.romHash, game.backupType, data).then(() => {
-        showToast('Game saved')
+      void storeBackup(game.romHash, game.backupType, changes).then(() => {
+        showToast(changes.data ? 'Game saved' : 'Clock setting saved')
         if (screenshot) onSnapshot(game.name, screenshot)
       }).catch((error: unknown) => {
         showToast(`Could not store save data: ${describeError(error).message}`, 'error')
         onRuntimeError(`Could not store save data: ${describeError(error).message}`)
       })
-    }
-    const trackSaveWrites = () => {
-      if (game.emulator.take_backup_dirty()) {
-        savePending = true
-        quietFrames = 0
-      } else if (savePending && ++quietFrames >= SAVE_QUIET_FRAMES) {
-        flushSave()
-      }
-    }
-    const interval = window.setInterval(trackSaveWrites, GBA_FRAME_DURATION_MS)
-    const onPageHide = () => {
-      trackSaveWrites()
-      flushSave()
-    }
+    })
+    saveTrackerRef.current = tracker
+    const interval = window.setInterval(() => tracker.poll(), GBA_FRAME_DURATION_MS)
+    const onPageHide = () => tracker.flush()
     // Phones often discard a backgrounded page without `pagehide`.
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') onPageHide()
+      if (document.visibilityState === 'hidden') tracker.flush()
     }
-    // Final flush; afterwards nothing touches this emulator, so App may free it.
-    const close = () => {
-      window.clearInterval(interval)
-      window.removeEventListener('pagehide', onPageHide)
-      document.removeEventListener('visibilitychange', onVisibilityChange)
-      onPageHide()
-      if (flushSaveRef.current === close) flushSaveRef.current = null
-    }
-    flushSaveRef.current = close
     window.addEventListener('pagehide', onPageHide)
     document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
-      if (flushSaveRef.current === close) close()
+      window.clearInterval(interval)
+      window.removeEventListener('pagehide', onPageHide)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      // Final flush, unless App has closed the tracker already.
+      tracker.close()
+      if (saveTrackerRef.current === tracker) saveTrackerRef.current = null
     }
-  }, [game, flushSaveRef, onRuntimeError, showToast, onSnapshot])
+  }, [game, saveTrackerRef, onRuntimeError, showToast, onSnapshot])
 
   // Recreated when the shader changes; the current frame is redrawn so the change shows while paused.
   useEffect(() => {
@@ -844,6 +835,8 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
         nextFrameAt ??= timestamp
         let pixels: Uint8ClampedArray | null = null
         try {
+          // Set from the device every time, so pauses and the game speed cannot move the clock.
+          game.emulator.set_local_time(localTimeSeconds())
           // Each frame advances the deadline by exactly one (speed-scaled) GBA frame, so the
           // average rate is 59.73 fps times the speed; fast mode runs several frames per refresh.
           for (let frames = 0; frames < MAX_FRAMES_PER_CALLBACK && timestamp >= nextFrameAt - FRAME_PACING_TOLERANCE_MS; frames += 1) {

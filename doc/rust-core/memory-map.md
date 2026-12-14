@@ -21,7 +21,9 @@
 
 Video memory has a 16-bit bus. A byte store to palette RAM, or to background VRAM (`0x06000000`-`0x0600FFFF` in tile modes, up to `0x06013FFF` in bitmap modes 3-5), writes the byte to both halves of the halfword. Byte stores to OBJ VRAM and OAM are ignored.
 
-Each cartridge ROM window (`0x08000000`, `0x0A000000`, `0x0C000000`) maps the loaded image at offset zero, and reads past the image return `0xFF`. Images are limited to 32 MiB. ROM writes are ignored, and the ROM bytes are never modified. Cartridge wait states, BIOS read protection, and open-bus values are not modeled. Unmapped addresses read `0`, which is an approximation.
+Each cartridge ROM window (`0x08000000`, `0x0A000000`, `0x0C000000`) maps the loaded image at offset zero, and reads past the image return `0xFF`. Images are limited to 32 MiB. ROM writes are ignored, except at the [clock port](#cartridge-clock), and the ROM bytes are never modified. Cartridge wait states are not modeled.
+
+Only code running in the BIOS reads the BIOS image; other reads return the BIOS latch, the last opcode fetched from it ([HLE BIOS](./bios.md#generated-image)). Unmapped addresses return the opcode the CPU prefetched last (open bus), as [GBATEK](https://problemkaputt.de/gbatek.htm#gbaunpredictablethings) describes. In Thumb code running from IWRAM, the half that keeps the old bus value is approximated by the halfword at `pc + 2`.
 
 ## Cartridge backup
 
@@ -37,6 +39,35 @@ Backup memory is mapped at `0x0E000000`-`0x0FFFFFFF` with a 64 KiB window (`rust
 Flash implements the `0xAA`/`0x55` unlock sequence and these commands: ID mode, chip erase, 4 KiB sector erase, byte program (which can only clear bits), and bank select. Commands complete instantly. The backup bus is 8 bits wide: halfword and word reads repeat the addressed byte, and wide writes store only the addressed byte lane. Absent backup reads `0xFF`. `Backup::take_dirty` reports changes so the browser can persist them (see [WASM Boundary](../architecture/wasm-boundary.md)).
 
 EEPROM is accessed bit-serially through DMA3: one bit per halfword in `0x0D000000`-`0x0DFFFFFF`, or only the top 256 bytes of that range for ROMs larger than 16 MiB. A read request is `11` + address + stop bit, followed by a 68-unit read: 4 ignored bits and the 64-bit block, most significant bit first. A write is `10` + address + 64 data bits + stop bit. The address width cannot be read from the cartridge, so it comes from the length of the first DMA request: 9 or 73 units means 6 bits (512 bytes), and 17 or 81 units means 14 bits (8 KiB). Saved data of either size also sets it. Writes complete instantly, and an idle EEPROM reads `1` (ready).
+
+## Cartridge clock
+
+A ROM that contains the SDK library string `SIIRTC_V` gets a Seiko S-3511A clock chip (`rust/src/clock_chip.rs`). Other cartridges have no port, and these addresses stay plain ROM. The port has three 16-bit registers, at the same ROM offset in all three windows:
+
+| Address | Register | Bits |
+| --- | --- | --- |
+| `0x080000C4` | data | 0: serial clock (SCK), 1: serial data (SIO), 2: chip select (CS), 3: not connected |
+| `0x080000C6` | direction | 0-3: 1 when the game drives the line |
+| `0x080000C8` | control | 0: read enable |
+
+Writes always reach the registers. While read enable is off, reads return the ROM contents; while it is on, unused bits read `0`. Halfword, word, and DMA accesses work alike. Byte stores are ignored, as GBATEK describes. GBATEK leaves open whether that holds outside DS mode.
+
+A transfer starts when CS rises and is abandoned when CS falls. The chip takes a bit on each rising SCK edge and puts one out on each falling edge. The command comes first: `0110`, three command bits, and a read bit. Parameter bytes follow, least significant bit first.
+
+| Command bits | Register | Bytes |
+| --- | --- | ---: |
+| `000` | reset: clears the status register and sets 2000-01-01 00:00:00, day of the week 0, for either value of the read bit | 0 |
+| `001` | status (control in GBATEK): bit 6 selects 24-hour mode; bits 1, 3, and 5 are stored | 1 |
+| `010` | year, month, day, day of the week, hour, minute, second | 7 |
+| `011` | hour, minute, second | 3 |
+
+Dates and times are BCD, for the years 2000-2099. The day of the week counts from Sunday as 0 until a game writes another one; the chip counts it apart from the date and leaves its meaning to the game. Hour bit 7 is set from noon in both modes, and 12-hour mode counts 0-11. Date and time reads are latched when the command ends, so one transfer shows one moment. The status register starts as `0x40`: 24-hour mode and no power failure, so games find a clock with a working battery. The other commands (alarms and test mode) do nothing and read as ones, like any bits past the end of a register. The chip's interrupt output is not modeled.
+
+The chip shows the local time the host last passed to `GbaCore::set_local_time` plus an offset in whole seconds ([WASM Boundary](../architecture/wasm-boundary.md)). Writing the date or time, or resetting the chip, changes only the offset, so the clock runs on from the written value as the host time advances. A write takes effect with the last bit of its last byte; a shorter transfer changes nothing. A day of the week that does not match the date is kept by adding whole 100-year calendars to the offset: each one shows the same date, one weekday earlier.
+
+Written data that does not exist is corrected as the data sheet's table 3 says: an invalid month or day becomes 1, any other invalid field 0, and a day past the end of its month the first of the next month. Unused register bits are ignored, as is the PM flag in 24-hour mode. The chip corrects an invalid second one second after the write, with a carry into the minute. Pecten shows 59 for that second, where the data sheet does not say what is read.
+
+References: the [S-3511A data sheet](https://static.datasheets.com/doc/6933194-ablic-s-3511aefs-ds.pdf) for the protocol and registers, and GBATEK for the [port](https://problemkaputt.de/gbatek.htm#gbacartioportgpio) and [how the chip is wired to it](https://problemkaputt.de/gbatek.htm#gbacartrealtimeclockrtc).
 
 ## I/O registers
 
@@ -60,7 +91,7 @@ Enabling a channel latches its source, destination, and count (`0` means `0x4000
 
 ## Clock
 
-CPU work advances display state, timers, and DMA triggers through `MemoryMap::advance_video_cycles`. `vblanks_started` counts VBlank entries and defines frame boundaries. `cycles_until_next_event` returns the distance to the next HBlank, line start, or timer overflow, which lets a halted CPU or an idle loop skip time without moving an interrupt. `take_volatile_read` reports reads of registers that change between those events (timer counters and `SOUNDCNT_X`), so polling loops on them are never skipped.
+CPU work advances display state, timers, and DMA triggers through `MemoryMap::advance_video_cycles`. `vblanks_started` counts VBlank entries and defines frame boundaries. `cycles_until_next_event` returns the distance to the next HBlank, line start, or timer overflow, which lets a halted CPU or an idle loop skip time without moving an interrupt. `take_volatile_read` reports reads of registers that change between those events (timer counters, `SOUNDCNT_X`, and the clock port), so polling loops on them are never skipped.
 
 ## Validation
 

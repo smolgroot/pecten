@@ -54,10 +54,12 @@ const SOUND_DMA_WORDS: u32 = 4;
 /// Fixed setup cost per transfer; each unit adds a read and a write cycle.
 const DMA_SETUP_CYCLES: u32 = 2;
 const KEYINPUT_MASK: u16 = 0x03FF;
+const ROM_START: u32 = 0x0800_0000;
 const BACKUP_START: u32 = 0x0E00_0000;
 const EEPROM_START: u32 = 0x0D00_0000;
 const EEPROM_START_LARGE_ROM: u32 = 0x0DFF_FF00;
 const LARGE_ROM_SIZE: usize = 16 * 1024 * 1024;
+const ROM_WINDOW_MASK: usize = 0x01FF_FFFF;
 const BACKUP_WINDOW_MASK: u32 = 0xFFFF;
 const DISPLAY_MODE_MASK: u8 = 0x07;
 const TILE_MODE_BG_VRAM_END: usize = 0x1_0000;
@@ -147,6 +149,7 @@ fn periodic_event_count(start: u32, elapsed: u64, event: u32, period: u32) -> u6
 
 use crate::apu::Apu;
 use crate::backup::{Backup, BackupKind};
+use crate::clock_chip::ClockChip;
 use crate::state::impl_state;
 
 mod debug_log;
@@ -161,17 +164,18 @@ use dma::DmaChannel;
 use timers::Timer;
 
 // The BIOS image and ROM are not state; held keys stay live; the volatile-read flag only
-// feeds the idle-loop detector. The debug log is a host-owned test device. The fetch address is set again by the next instruction, and
-// the BIOS latch is left out so states from before it was modeled still load.
+// feeds the idle-loop detector. The debug log is a host-owned test device. The fetch address
+// is set again by the next instruction.
 impl_state!(MemoryMap {
-    backup, apu, ewram, iwram, vram, oam, palette, io, video_cycles, vblanks_started, timers,
-    dma, affine_reference_writes,
-} skip { bios, cartridge, pressed_keys, volatile_read, fetch, bios_latch, debug_log });
+    backup, clock_chip, apu, ewram, iwram, vram, oam, palette, io, video_cycles, vblanks_started,
+    timers, dma, affine_reference_writes, bios_latch,
+} skip { bios, cartridge, pressed_keys, volatile_read, fetch, debug_log });
 
 #[derive(Debug, Clone)]
 pub struct MemoryMap {
     pub bios: Vec<u8>,
     pub backup: Backup,
+    pub clock_chip: ClockChip,
     pub apu: Apu,
     pub ewram: Vec<u8>,
     pub iwram: Vec<u8>,
@@ -186,8 +190,8 @@ pub struct MemoryMap {
     timers: [Timer; 4],
     dma: [DmaChannel; 4],
     affine_reference_writes: [bool; 2],
-    /// Set by reads of registers that change on every cycle (timer counters, sound status),
-    /// which make a polling loop's outcome depend on time between events.
+    /// Set by reads of registers that change on their own (timer counters, sound status, the
+    /// clock port), which make a polling loop's outcome depend on time between events.
     volatile_read: std::cell::Cell<bool>,
     /// Address and state of the instruction being executed, which decide what BIOS and
     /// unmapped reads return.
@@ -209,6 +213,7 @@ impl MemoryMap {
         let mut memory = Self {
             bios: crate::bios::hle_image(),
             backup: Backup::new(BackupKind::None),
+            clock_chip: ClockChip::default(),
             apu: Apu::new(),
             ewram: vec![0; EWRAM_SIZE],
             iwram: vec![0; IWRAM_SIZE],
@@ -235,12 +240,13 @@ impl MemoryMap {
         memory
     }
 
-    /// Maps a cartridge image and creates empty backup memory of the type its SDK library
-    /// string declares.
+    /// Maps a cartridge image and creates the empty backup memory and the clock chip that its
+    /// SDK library strings declare.
     pub fn load_cartridge(&mut self, data: &[u8]) {
         self.cartridge.clear();
         self.cartridge.extend_from_slice(data);
         self.backup = Backup::new(BackupKind::detect(data));
+        self.clock_chip.insert(data);
     }
 
     pub fn advance_video_cycles(&mut self, cycles: u32) {
@@ -677,7 +683,11 @@ impl MemoryMap {
             0x0600_0000..=0x06FF_FFFF => self.vram[vram_index(addr)],
             0x0700_0000..=0x07FF_FFFF => self.oam[(addr as usize - 0x0700_0000) % OAM_SIZE],
             0x0800_0000..=0x09FF_FFFF | 0x0A00_0000..=0x0BFF_FFFF | 0x0C00_0000..=0x0DFF_FFFF => {
-                let offset = (addr as usize) & 0x01FF_FFFF;
+                let offset = (addr as usize) & ROM_WINDOW_MASK;
+                if self.clock_chip.answers_read(offset) {
+                    self.volatile_read.set(true);
+                    return self.clock_chip.read(offset);
+                }
                 self.cartridge.get(offset).copied().unwrap_or(0xFF)
             }
             BACKUP_START..=0x0FFF_FFFF => self.backup.read((addr & BACKUP_WINDOW_MASK) as usize),
@@ -750,8 +760,9 @@ impl MemoryMap {
 
     /// Backing bytes and index for an aligned access of `width` bytes to memory without
     /// side effects: work RAM, palette, VRAM, OAM, and (for reads) loaded cartridge ROM below
-    /// the EEPROM window. `None` sends the access down the byte-wise path. The regions are
-    /// mirrored on boundaries of at least 4 bytes, so an aligned access never straddles one.
+    /// the EEPROM window and outside the readable clock port. `None` sends the access down the
+    /// byte-wise path. The regions are mirrored on boundaries of at least 4 bytes, so an aligned
+    /// access never straddles one.
     #[inline(always)]
     fn plain_memory(&self, addr: u32, width: usize, cartridge: bool) -> Option<(&[u8], usize)> {
         let offset = addr as usize;
@@ -762,8 +773,10 @@ impl MemoryMap {
             0x06 => Some((&self.vram, vram_index(addr))),
             0x07 => Some((&self.oam, offset % OAM_SIZE)),
             0x08..=0x0C if cartridge => {
-                let index = offset & 0x01FF_FFFF;
-                (index + width <= self.cartridge.len()).then_some((&self.cartridge[..], index))
+                let index = offset & ROM_WINDOW_MASK;
+                let rom = index + width <= self.cartridge.len()
+                    && !self.clock_chip.answers_read(index);
+                rom.then_some((&self.cartridge[..], index))
             }
             _ => None,
         }
@@ -824,6 +837,10 @@ impl MemoryMap {
             return self.store_u8(addr, (value >> ((addr & 1) * 8)) as u8);
         }
         let aligned_addr = addr & !1;
+        // The cartridge port has a 16-bit bus. Byte stores do not reach it.
+        if (ROM_START..BACKUP_START).contains(&addr) {
+            return self.clock_chip.write(aligned_addr as usize & ROM_WINDOW_MASK, value);
+        }
         self.store_u8(aligned_addr, (value & 0xFF) as u8);
         self.store_u8(aligned_addr.wrapping_add(1), (value >> 8) as u8);
     }

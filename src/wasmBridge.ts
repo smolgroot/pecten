@@ -14,6 +14,12 @@ export type PectenEmulator = {
   load_backup: (data: Uint8Array) => void
   take_backup_dirty: () => boolean
   set_pressed_keys: (pressed: number) => void
+  /** Local date and time as seconds since 1970-01-01 00:00:00 in that same local time. */
+  set_local_time: (seconds: number) => void
+  /** Whole seconds from the local time to the time the cartridge clock shows. */
+  clock_offset: () => number
+  load_clock_offset: (seconds: number) => void
+  take_clock_offset_dirty: () => boolean
   take_audio_samples: () => Int16Array
   audio_sample_rate: () => number
   save_state: () => Uint8Array
@@ -68,6 +74,10 @@ export async function loadPecten(): Promise<PectenModule> {
         load_backup: (data: Uint8Array) => emulator.load_backup(data),
         take_backup_dirty: () => emulator.take_backup_dirty(),
         set_pressed_keys: (pressed: number) => emulator.set_pressed_keys(pressed),
+        set_local_time: (seconds: number) => emulator.set_local_time(seconds),
+        clock_offset: () => emulator.clock_offset(),
+        load_clock_offset: (seconds: number) => emulator.load_clock_offset(seconds),
+        take_clock_offset_dirty: () => emulator.take_clock_offset_dirty(),
         take_audio_samples: () => emulator.take_audio_samples(),
         audio_sample_rate: () => emulator.audio_sample_rate(),
         save_state: () => emulator.save_state(),

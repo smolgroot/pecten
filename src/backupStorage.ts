@@ -16,8 +16,15 @@ export type StoredBackup = {
   version: typeof RECORD_VERSION
   romHash: string
   backupType: string
+  /** The save memory; empty when the game has set its clock but never saved. */
   data: ArrayBuffer
+  /**
+   * When the save memory was stored. Setting the clock alone does not change it, but sets it on a
+   * new record, whose save memory is empty.
+   */
   savedAt: number
+  /** Seconds from the local time to the cartridge clock. Absent when zero and on older records. */
+  clockOffset?: number
 }
 
 /** Saves are keyed by the ROM contents, so every library entry of a ROM shares one save. */
@@ -48,33 +55,57 @@ function isStoredBackup(value: unknown): value is StoredBackup {
     && record.data instanceof ArrayBuffer
 }
 
-/** Returns the stored save for a ROM, or null when there is none or it is unreadable. */
-export async function loadBackup(romHash: string, backupType: string): Promise<StoredBackup | null> {
+/** The record as a save of this cartridge, or null when there is none; throws when it is unreadable. */
+function readBackup(record: unknown, backupType: string) {
+  if (record === undefined) return null
+  if (!isStoredBackup(record) || record.backupType !== backupType) {
+    throw new Error('Stored save data is corrupt or from an incompatible version; it was not loaded.')
+  }
+  // A damaged clock setting must not cost the player the save.
+  return { ...record, clockOffset: Number.isSafeInteger(record.clockOffset) ? record.clockOffset as number : 0 }
+}
+
+/** Returns the stored save for a ROM, or null when there is none; throws when it is unreadable. */
+export async function loadBackup(romHash: string, backupType: string) {
   const database = await openDatabase()
   const record = await new Promise<unknown>((resolve, reject) => {
     const request = database.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(romHash)
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(request.error)
   }).finally(() => database.close())
-  if (record === undefined) return null
-  if (!isStoredBackup(record) || record.backupType !== backupType) {
-    throw new Error('Stored save data is corrupt or from an incompatible version; it was not loaded.')
-  }
-  return record
+  return readBackup(record, backupType)
 }
 
-export async function storeBackup(romHash: string, backupType: string, data: Uint8Array) {
-  const record: StoredBackup = {
-    version: RECORD_VERSION,
-    romHash,
-    backupType,
-    data: data.slice().buffer,
-    savedAt: Date.now(),
-  }
+/**
+ * Stores the save memory, the clock offset, or both. What is left out keeps its stored value, so
+ * importing a save keeps the clock setting.
+ */
+export async function storeBackup(romHash: string, backupType: string, changes: { data?: Uint8Array; clockOffset?: number }) {
+  const data = changes.data?.slice().buffer as ArrayBuffer | undefined
   const database = await openDatabase()
   return new Promise<void>((resolve, reject) => {
     const transaction = database.transaction(STORE_NAME, 'readwrite')
-    transaction.objectStore(STORE_NAME).put(record)
+    const store = transaction.objectStore(STORE_NAME)
+    const request = store.get(romHash)
+    request.onsuccess = () => {
+      let stored: ReturnType<typeof readBackup> = null
+      try {
+        stored = readBackup(request.result, backupType)
+      } catch (error) {
+        // New save data replaces an unreadable save; a clock setting alone does not.
+        if (!data) return reject(error)
+      }
+      const clockOffset = changes.clockOffset ?? stored?.clockOffset
+      const record: StoredBackup = {
+        version: RECORD_VERSION,
+        romHash,
+        backupType,
+        data: data ?? stored?.data ?? new ArrayBuffer(0),
+        savedAt: data || !stored ? Date.now() : stored.savedAt,
+        ...(clockOffset ? { clockOffset } : {}),
+      }
+      store.put(record)
+    }
     transaction.oncomplete = () => resolve()
     // Quota errors surface here when the browser refuses the write.
     transaction.onerror = () => reject(transaction.error)

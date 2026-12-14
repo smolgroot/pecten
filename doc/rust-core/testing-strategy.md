@@ -13,6 +13,8 @@ The Rust core follows a small, explicit testing strategy tuned for emulator work
 
 Unit tests live next to the code in `rust/src`. They cover the memory map, I/O devices (display status, interrupts, timers, keypad, DMA), CPU instructions and ARM7TDMI edge cases, IRQ entry and return through the [HLE BIOS](./bios.md), BIOS services, cartridge header validation and backup memory, the renderers ([GPU Core](./gpu-core.md#test-coverage)), the APU, and save-state round trips.
 
+`rust/tests/clock_chip.rs` drives the [cartridge clock](./memory-map.md#cartridge-clock) through cartridge memory, as a game does: the port by every access path, the serial protocol, dates at month ends, leap days, and midnight, setting the clock with valid and invalid data, the offset the host stores, and a small program that replays from states taken during a transfer.
+
 Two generated fixtures in `rust/src/lib.rs` exercise the boot path. `generated_arm_mode3_startup_fixture` branches past the header, writes a red Mode 3 pixel, and enables BG2. The halt fixture checks that `SWI Halt` wakes on the exact VBlank request.
 
 ## External test ROMs
@@ -31,7 +33,7 @@ The counts are a ratchet. A suite fails when its count drops below its `baseline
 
 | Suite | Baseline | Total | Notes |
 | --- | ---: | ---: | --- |
-| Memory | 1344 | 1552 | |
+| Memory | 1374 | 1552 | |
 | I/O read | 52 | 130 | |
 | Timing | 310 | 2020 | Needs wait states (TIME-02) and the prefetch buffer (TIME-03). |
 | Timer count-up | 353 | 936 | |
@@ -39,7 +41,7 @@ The counts are a ratchet. A suite fails when its count drops below its `baseline
 | Shifter | 140 | 140 | |
 | Carry | 93 | 93 | |
 | Multiply long | 52 | 72 | |
-| BIOS math | 0 | 615 | Stops at `Div` by zero (`unsupported BIOS SWI 0x06`), a decision BIOS-02 records. Total counted from the source. |
+| BIOS math | 384 | 615 | Every remaining failure is in `ArcTan2`. |
 | DMA | 1092 | 1244 | |
 | SIO register R/W | 65 | 90 | |
 | SIO timing | 0 | 4 | Serial hardware is not implemented (LINK-01). |
@@ -51,7 +53,7 @@ Reasons for individual failures have not been triaged; a suite that fails here i
 
 ## Robustness
 
-The release build aborts on panic, which kills the WASM instance, so hostile input must only ever produce errors. `rust/tests/robustness.rs` drives the core with seeded pseudo-random input: random code behind a valid header, random I/O and memory writes, and truncated or corrupted save states. Any panic fails the test with its seed. For a deeper search, scale the case counts and enable overflow checks:
+The release build aborts on panic, which kills the WASM instance, so hostile input must only ever produce errors. `rust/tests/robustness.rs` drives the core with seeded pseudo-random input: random code behind a valid header, random I/O, memory, and cartridge clock writes, and truncated or corrupted save states. Any panic fails the test with its seed. For a deeper search, scale the case counts and enable overflow checks:
 
 ```sh
 GBA_FUZZ_SCALE=50 RUSTFLAGS="-C overflow-checks=on" cargo test --release --test robustness
@@ -59,7 +61,7 @@ GBA_FUZZ_SCALE=50 RUSTFLAGS="-C overflow-checks=on" cargo test --release --test 
 
 ## Frontend tests
 
-`pnpm test` runs Vitest in jsdom over `src/**/*.test.{ts,tsx}`: keyboard and touch input (`keypad.test.ts`, `TouchControls.test.tsx`), the audio worklet and output lifecycle (`audio.test.ts`), and the home page cover flow (`coverFlowMotion.test.ts` for the scrolling physics, `featuredGames.test.ts` for matching library ROMs to featured cartridges).
+`pnpm test` runs Vitest, in jsdom unless a file says otherwise, over `src/**/*.test.{ts,tsx}`: keyboard and touch input (`keypad.test.ts`, `TouchControls.test.tsx`), the audio worklet and output lifecycle (`audio.test.ts`), stored saves and their clock setting (`backupStorage.test.ts`, on an in-memory stand-in for IndexedDB), and the home page cover flow (`coverFlowMotion.test.ts` for the scrolling physics, `featuredGames.test.ts` for matching library ROMs to featured cartridges).
 
 ## Commercial ROMs
 

@@ -23,6 +23,14 @@ The save type is detected from the ROM, and the Saves dialog names it. A game wi
 
 If a stored save is unreadable or belongs to a different save type, it is not loaded, and the status bar says so. The game then starts without a save.
 
+### The clock of a game
+
+Some cartridges contain a clock. It shows your device's local time and keeps running while the game is closed. If you set the clock inside the game, Pecten remembers the difference from your device's time, stores it in this browser together with the game save, and shows **Clock setting saved** (or **Game saved** when the game saved as well). Each game has its own clock setting.
+
+- Loading a save state does not change the clock setting.
+- Importing a `.sav` keeps the clock setting.
+- A downloaded `.sav` contains only the save memory. On another device or in another emulator, set the clock again.
+
 ## Save states
 
 A save state restores the game exactly where you were, including the music, even in places where the game does not let you save.
@@ -34,7 +42,7 @@ A save state restores the game exactly where you were, including the music, even
 Loading a state never changes the game save. If you load an old state and then save in-game, the in-game save is overwritten as usual.
 
 ::: warning
-Save states can be rejected after an update of Pecten that changes the snapshot format. Keep important progress in a game save too. A rejected state shows an error and leaves the running game untouched.
+Save states from earlier versions of Pecten do not load after an update that changes the snapshot format. A rejected state shows the reason and leaves the running game untouched. If the [automatic snapshot](#resume-where-you-left-off) is rejected, the game starts from its in-game save. In-game saves keep working after an update, so keep important progress in one.
 :::
 
 ## Resume where you left off

@@ -100,6 +100,7 @@ flowchart TB
     APU["Apu<br/>apu.rs"]
     Cart["Cartridge ROM<br/>cartridge.rs"]
     Backup["Backup<br/>backup.rs<br/>SRAM · Flash · EEPROM"]
+    Clock["ClockChip<br/>clock_chip.rs<br/>(optional, S-3511A)"]
   end
   Mem --- Owned
   State["state.rs<br/>impl_state! snapshot"] -. "serializes" .-> Core
@@ -166,6 +167,7 @@ The Rust crate owns simulation correctness: reading and writing memory, processi
 | `memory/` | Bus, I/O registers, and the video clock (`mod.rs`), DMA (`dma.rs`), and timers (`timers.rs`) | [Memory Map](../rust-core/memory-map.md) |
 | `cartridge.rs` | Cartridge header validation | [Memory Map](../rust-core/memory-map.md) |
 | `backup.rs` | SRAM, Flash, and EEPROM save memory | [Memory Map](../rust-core/memory-map.md#cartridge-backup) |
+| `clock_chip.rs` | Cartridge clock chip and its port | [Memory Map](../rust-core/memory-map.md#cartridge-clock) |
 | `gpu.rs` | Scanline renderer | [GPU Core](../rust-core/gpu-core.md) |
 | `apu.rs` | Sound channels and mixing | [Audio](../rust-core/apu.md) |
 | `state.rs` | Save-state serialization | [WASM Boundary](./wasm-boundary.md#save-states) |
@@ -180,6 +182,8 @@ The app shell owns user experience: controls, canvas presentation, input handlin
 | `wasmBridge.ts` | Loads and types the generated bindings |
 | `keypad.ts`, `TouchControls.tsx`, `haptics.ts` | Keyboard and touch input, haptic ticks |
 | `audio.ts` | AudioWorklet output at the game speed |
+| `saveTracker.ts` | Decides when a running game's save and clock setting are stored |
+| `localTime.ts` | Local time for the cartridge clock |
 | `backupStorage.ts`, `savedGames.ts` | IndexedDB storage for saves and states, and for the ROM library |
 | `CoverFlow.tsx`, `coverFlowMotion.ts`, `featuredGames.ts` | Home page cover flow |
 | `touchThemes.ts` | Touch-control colour themes (palettes in `App.css`) |
