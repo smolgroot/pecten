@@ -21,7 +21,23 @@ When a game writes its save, Pecten waits until the game has stopped writing for
 
 The save type is detected from the ROM, and the Saves dialog names it. A game without save memory shows **This cartridge has no save memory**.
 
-If a stored save is unreadable or belongs to a different save type, it is not loaded, and the status bar says so. The game then starts without a save.
+### If the save cannot be loaded
+
+If the stored save cannot be loaded, the game does not start, and Pecten shows **Save not loaded**. What you can do depends on the problem:
+
+| Problem | Your choices |
+| --- | --- |
+| The browser could not read its storage. The save may be intact. | **Try again** |
+| The save is corrupt or does not fit the cartridge. | **Download save data**, if it contains any, to recover it elsewhere |
+
+In both cases you can also choose **Cancel**, or **Start without the save**. The game then runs with empty save memory, and Pecten keeps the stored save:
+
+- A notice above the game says **Progress is not being stored**. Pecten stores no game save, clock setting, or [automatic snapshot](#resume-where-you-left-off), so leaving the game loses your progress. [Save states](#save-states) still work.
+- The first time the game saves, it pauses and Pecten asks whether to replace the stored save. Some games write a save as soon as they start, so the question can appear early.
+- If you keep the old save, Pecten does not ask again. Until you leave the game, you can still replace the old save, or download the new one, in the **Saves** dialog. **Leave game?** also offers to replace it.
+- Once you replace the old save, it is gone, and everything is stored as usual again.
+
+A game without save memory starts normally, and only the status bar mentions the problem.
 
 ### The clock of a game
 
