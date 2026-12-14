@@ -139,3 +139,81 @@ fn corrupted_save_states_are_rejected_without_panicking() {
         run_frames(&mut core, rng);
     });
 }
+
+/// An ARM `B .` loop on a cartridge with a clock chip.
+fn clock_cartridge(rng: &mut Rng) -> Vec<u8> {
+    let mut rom = random_cartridge(rng, 0);
+    rom.extend_from_slice(&0xEAFF_FFFEu32.to_le_bytes());
+    rom.extend_from_slice(b"SIIRTC_V001");
+    rom
+}
+
+/// Random halfword, word, and byte accesses to the clock port, mostly with the chip selected so
+/// that transfers get past the command, under arbitrary host times.
+fn poke_clock_port(core: &mut GbaCore, rng: &mut Rng, accesses: usize) {
+    for _ in 0..accesses {
+        let address = 0x0800_00C0 + rng.below(12) as u32;
+        match rng.below(64) {
+            0 => core.set_local_time(rng.next_u64() as i64 >> rng.below(64)),
+            1 => core.memory.write_u32(address, rng.next_u32()),
+            2 => core.memory.write_u8(address, rng.next_u32() as u8),
+            3 => core.memory.write_u16(address, rng.next_u32() as u16),
+            // A read or write command with the right fixed code, then random parameter bits.
+            4 => {
+                core.memory.write_u16(0x0800_00C6, 7);
+                core.memory.write_u16(0x0800_00C4, 1);
+                core.memory.write_u16(0x0800_00C4, 5);
+                let command = 0x06 | rng.next_u32() << 4;
+                for bit in 0..8 {
+                    let sio = (command >> bit & 1) as u16 * 2;
+                    core.memory.write_u16(0x0800_00C4, 4 | sio);
+                    core.memory.write_u16(0x0800_00C4, 5 | sio);
+                }
+            }
+            _ => core.memory.write_u16(0x0800_00C4, 4 | rng.below(4) as u16),
+        }
+        let _ = core.memory.read_u32(address);
+    }
+}
+
+#[test]
+fn random_clock_port_writes_never_panic() {
+    assert_no_panics(64, |rng| {
+        let mut core = GbaCore::new();
+        core.load_rom(&clock_cartridge(rng)).unwrap();
+        poke_clock_port(&mut core, rng, 4096);
+        run_frames(&mut core, rng);
+    });
+}
+
+/// The clock is a few bytes of a large state, so this finds them and corrupts only those.
+#[test]
+fn corrupted_clock_states_never_panic() {
+    let rom = clock_cartridge(&mut Rng::new(0));
+    let state_after = |accesses| {
+        let mut core = GbaCore::new();
+        core.load_rom(&rom).unwrap();
+        poke_clock_port(&mut core, &mut Rng::new(1), accesses);
+        core.save_state()
+    };
+    let untouched = state_after(0);
+    let changed: Vec<usize> = (1..500)
+        .flat_map(|accesses| {
+            let state = state_after(accesses);
+            (0..state.len()).filter(|&i| state[i] != untouched[i]).collect::<Vec<_>>()
+        })
+        .collect();
+    let (first, last) = (*changed.iter().min().unwrap(), *changed.iter().max().unwrap());
+    assert!(last - first < 32, "only the clock differs");
+
+    assert_no_panics(512, |rng| {
+        let mut core = GbaCore::new();
+        core.load_rom(&rom).unwrap();
+        let mut corrupted = untouched.clone();
+        for _ in 0..1 + rng.below(8) {
+            corrupted[first + rng.below(last - first + 1)] = rng.next_u64() as u8;
+        }
+        let _ = core.load_state(&corrupted);
+        poke_clock_port(&mut core, rng, 256);
+    });
+}
