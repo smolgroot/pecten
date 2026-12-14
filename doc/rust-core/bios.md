@@ -39,7 +39,7 @@ LDMFD sp!, {r0-r3, r12, lr}
 SUBS  pc, lr, #4
 ```
 
-The image is not part of save states. Only code running inside the BIOS reads the image. Other reads return the BIOS latch, the last opcode the BIOS prefetched: `0xE129F000` after boot, `0xE3A02004` after any `SWI`, and the dispatcher's own opcodes after an IRQ. The latch is not saved in save states, so a restored state reads the boot value until the next BIOS call or IRQ.
+The image is not part of save states. Only code running inside the BIOS reads the image. Other reads return the BIOS latch, the last opcode the BIOS prefetched: `0xE129F000` after boot, `0xE3A02004` after any `SWI`, and the dispatcher's own opcodes after an IRQ. Save states include the latch, so a restored game reads the same value as in an uninterrupted run.
 
 ## Boot animation
 
@@ -81,13 +81,18 @@ Unsupported services return `CpuError::UnsupportedBiosCall` with the address, st
 | `0x0D` | GetBiosChecksum | Returns the Game Boy Advance value `0xBAAE187F` ([GBATEK SWI 0Dh](https://problemkaputt.de/gbatek.htm#biosmiscfunctions)). It is a constant, not the checksum of the generated image. |
 | `0x0E` | BgAffineSet | Matrix plus reference point from the texture and screen centers. |
 | `0x0F` | ObjAffineSet | Matrices written with the stride in `r3`. Sine/cosine come from a 1.14 fixed-point table and may differ from the BIOS table by one unit. |
+| `0x10` | BitUnPack | Expands 1-, 2-, 4-, and 8-bit units into 1- to 32-bit units using the information at `r2`, and writes whole words; an incomplete last word is not written. Adds the data offset to nonzero units, and to zero units when bit 31 of the offset is set ([GBATEK SWI 10h](https://problemkaputt.de/gbatek.htm#biosdecompressionfunctions)). An unsupported width is reported as an unsupported call. |
 | `0x11`, `0x12` | LZ77UnCompWram/Vram | The VRAM variant writes halfwords. |
 | `0x13` | HuffUnComp | 4- and 8-bit data units, written as words. |
 | `0x14`, `0x15` | RLUnCompWram/Vram | The VRAM variant writes halfwords. |
+| `0x16`, `0x17` | Diff8bitUnFilterWram/Vram | Sums byte differences. The VRAM variant writes halfwords and completes an odd size with the next decoded byte ([GBATEK SWI 16h-18h](https://problemkaputt.de/gbatek.htm#biosdecompressionfunctions)). |
+| `0x18` | Diff16bitUnFilter | Sums halfword differences; an odd size is rounded up to a whole halfword. |
 | `0x19` | SoundBias | Sets the `SOUNDBIAS` level (bits 0-9) to `0x000` when `r0` is 0 and to `0x200` otherwise, and keeps the upper bits ([GBATEK SWI 19h](https://problemkaputt.de/gbatek.htm#biossoundfunctions)). Hardware steps the level there gradually; the ramp is not modeled. |
 | `0x1F` | MidiKey2Freq | `r0` = `WaveData.freq / 2^((180 - r1 - r2/256) / 12)`, with the frequency read from `r0 + 4`. Computed in single-precision floating point, so the low bits may differ from the BIOS tables. |
 
-The decompression services ignore the header's type field, as the BIOS does. They and CpuSet and CpuFastSet do nothing when the source lies in the BIOS region (address bits 25-27 clear), as the BIOS protection does ([GBATEK SWI 0Bh](https://problemkaputt.de/gbatek.htm#biosmemorycopy)).
+The decompression services and unfilters ignore the header's type field, as the BIOS does. Like BitUnPack, CpuSet, and CpuFastSet, they do nothing when the source lies in the BIOS region (address bits 25-27 clear), as the BIOS protection does ([GBATEK SWI 0Bh](https://problemkaputt.de/gbatek.htm#biosmemorycopy)).
+
+GBATEK does not describe BitUnPack and unfilter calls with a BIOS source, an unsupported width, or an odd size. These follow the [Cult-of-GBA BIOS](https://github.com/Cult-of-GBA/BIOS/tree/master/bios_calls/decompression), whose BitUnPack is documented from the original BIOS: it returns at once for an empty source or one in the BIOS region, and does not validate widths. With an unsupported width it produces undefined data or, for a zero source width, never returns, so Pecten reports an error instead.
 
 A wait with an empty interrupt mask, which never returns on hardware, and malformed compressed data are also reported as unsupported calls.
 
@@ -97,7 +102,7 @@ Halt and IntrWait put the CPU into a halted state that skips directly to the nex
 
 ### Not implemented
 
-Stop (`0x03`), BitUnPack (`0x10`), the Diff8/Diff16 unfilters (`0x16`-`0x18`), the sound driver calls (`0x1A`-`0x1E`, `0x20`-`0x24`, `0x28`-`0x2A`), MultiBoot (`0x25`), HardReset (`0x26`), and CustomHalt (`0x27`). Games that call them stop with an `UnsupportedBiosCall` error naming the service.
+Stop (`0x03`), the sound driver calls (`0x1A`-`0x1E`, `0x20`-`0x24`, `0x28`-`0x2A`), MultiBoot (`0x25`), HardReset (`0x26`), and CustomHalt (`0x27`). Games that call them stop with an `UnsupportedBiosCall` error naming the service.
 
 ## Timing
 
@@ -105,4 +110,4 @@ Stop (`0x03`), BitUnPack (`0x10`), the Diff8/Diff16 unfilters (`0x16`-`0x18`), t
 
 ## Tests
 
-Unit tests in `rust/src/cpu/bios_hle.rs`, `rust/src/cpu/mod.rs`, `rust/src/bios.rs`, `rust/src/memory/mod.rs`, and `rust/src/lib.rs` cover the BIOS latch, the vector layout, IRQ entry and return through the dispatcher, Halt waking on the exact VBlank request, VBlankIntrWait running the game's IRQ handler, IntrWait with flags already set, RegisterRamReset regions and register groups (including ignored flags), CpuSet and CpuFastSet, Div and DivArm (including division by zero), Sqrt, ArcTan, ArcTan2 quadrants, GetBiosChecksum, SoundBias, Bg/ObjAffineSet, MidiKey2Freq, and the LZ77, Huffman, and run-length decoders. The jsmolka/gba-tests `bios.gba` suite is not used: it checks values read from the real BIOS image ([Testing Strategy](./testing-strategy.md)).
+Unit tests in `rust/src/cpu/bios_hle.rs`, `rust/src/cpu/mod.rs`, `rust/src/bios.rs`, `rust/src/memory/mod.rs`, and `rust/src/lib.rs` cover the BIOS latch, the vector layout, IRQ entry and return through the dispatcher, Halt waking on the exact VBlank request, VBlankIntrWait running the game's IRQ handler, IntrWait with flags already set, RegisterRamReset regions and register groups (including ignored flags), CpuSet and CpuFastSet, Div and DivArm (including division by zero), Sqrt, ArcTan, ArcTan2 quadrants, GetBiosChecksum, SoundBias, Bg/ObjAffineSet, MidiKey2Freq, BitUnPack, the Diff8/Diff16 unfilters, and the LZ77, Huffman, and run-length decoders. The jsmolka/gba-tests `bios.gba` suite is not used: it checks values read from the real BIOS image ([Testing Strategy](./testing-strategy.md)).

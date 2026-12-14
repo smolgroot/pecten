@@ -51,16 +51,16 @@ The browser loads the WASM module, sends ROM bytes, key state, and stored save d
 
 ## Save states
 
-`GbaCore::save_state` (`rust/src/state.rs`) writes a little-endian binary snapshot: the magic `GBAWSTAT`, a format version, an FNV-1a fingerprint of the ROM, then the CPU, memory, I/O devices, APU, and GPU state (about 537 KiB). It does not include:
+`GbaCore::save_state` (`rust/src/state.rs`) writes a little-endian binary snapshot: the magic `GBAWSTAT`, a format version, an FNV-1a fingerprint of the ROM, then the CPU, memory, [BIOS latch](../rust-core/bios.md#generated-image), I/O devices, APU, and GPU state (about 537 KiB). It does not include:
 - the ROM and the BIOS image;
 - the keys currently held, so live input wins;
 - the idle-loop detector's cache;
 - buffered audio;
 - the contents of the cartridge save memory. Loading a state never rolls back the game's own save file. The save chip's command state is included.
 
-`load_state` checks the magic, the version, and the ROM fingerprint, restores into a copy, and swaps it in only on success, so a rejected state leaves the running game untouched. Each struct implements `State` through `impl_state!`, which destructures the struct exhaustively: adding a field without saving or explicitly skipping it fails to compile.
+`load_state` checks the magic, the version, and the ROM fingerprint, restores into a copy, and swaps it in only on success, so a rejected state leaves the running game untouched. Only the current format version (2, which added the BIOS latch) loads; older states are refused, not converted. Each struct implements `State` through `impl_state!`, which destructures the struct exhaustively: adding a field without saving or explicitly skipping it fails to compile.
 
-A Rust test and checks on local ROMs restore a state into a fresh core and require the following frames and audio to be bit-identical to the original run. Removing even one field (`video_cycles`) made every replay diverge.
+A Rust test and checks on local ROMs restore a state into a fresh core and require the following frames and audio to be bit-identical to the original run. Removing even one field (`video_cycles`) made every replay diverge. A second Rust test does the same for a program that shows protected BIOS reads on screen, and fails without the BIOS latch.
 
 The **Saves** modal ([user guide](../manual/saves.md)) offers three state slots per ROM, each with a screenshot and timestamp; F2 quick-saves and F4 quick-loads slot 1. It also downloads the cartridge save as a raw `.sav` file. Import accepts a `.sav` file whose size matches the save memory (512 or 8,192 bytes for EEPROM). After a confirmation, it stores the file and restarts the game, because games read their save at boot. A toast confirms each save state and each time the game's own save is stored.
 
