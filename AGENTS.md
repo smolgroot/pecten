@@ -44,3 +44,17 @@ A passing test suite does not imply general commercial-ROM compatibility. Do not
 - Do not rewrite surrounding code just to make a local patch fit a preferred style.
 - Prefer reproducible build commands and explicit configuration over ad hoc scripts.
 - When in doubt, check the project’s actual files and conventions before running commands or introducing new dependencies.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs are GitHub issues in `smolgroot/pecten`, managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default roles, each label equal to its name. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
