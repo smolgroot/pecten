@@ -119,24 +119,24 @@ impl GbaCore {
     /// since 1970-01-01 00:00:00 in that same local time. It stands still until the next call,
     /// because the core never reads a system clock.
     pub fn set_local_time(&mut self, seconds: i64) {
-        self.memory.clock.set_local_time(seconds);
+        self.memory.clock_chip.set_local_time(seconds);
     }
 
     /// Whole seconds from the host's local time to the time the cartridge clock shows. It
     /// changes when a game sets the clock, and belongs to the game's save: save states leave
     /// it out.
     pub fn clock_offset(&self) -> i64 {
-        self.memory.clock.offset()
+        self.memory.clock_chip.offset()
     }
 
     /// Restores an offset previously returned by `clock_offset` for the same cartridge.
     pub fn load_clock_offset(&mut self, seconds: i64) {
-        self.memory.clock.load_offset(seconds);
+        self.memory.clock_chip.load_offset(seconds);
     }
 
     /// True when a game changed the clock offset since the last call.
     pub fn take_clock_offset_dirty(&mut self) -> bool {
-        self.memory.clock.take_offset_dirty()
+        self.memory.clock_chip.take_offset_dirty()
     }
 
     /// Turns the mGBA debug-log registers on, for test harnesses and debuggers (off by

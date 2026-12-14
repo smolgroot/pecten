@@ -21,7 +21,9 @@
 
 Video memory has a 16-bit bus. A byte store to palette RAM, or to background VRAM (`0x06000000`-`0x0600FFFF` in tile modes, up to `0x06013FFF` in bitmap modes 3-5), writes the byte to both halves of the halfword. Byte stores to OBJ VRAM and OAM are ignored.
 
-Each cartridge ROM window (`0x08000000`, `0x0A000000`, `0x0C000000`) maps the loaded image at offset zero, and reads past the image return `0xFF`. Images are limited to 32 MiB. ROM writes are ignored, except at the [clock port](#cartridge-clock), and the ROM bytes are never modified. Cartridge wait states, BIOS read protection, and open-bus values are not modeled. Unmapped addresses read `0`, which is an approximation.
+Each cartridge ROM window (`0x08000000`, `0x0A000000`, `0x0C000000`) maps the loaded image at offset zero, and reads past the image return `0xFF`. Images are limited to 32 MiB. ROM writes are ignored, except at the [clock port](#cartridge-clock), and the ROM bytes are never modified. Cartridge wait states are not modeled.
+
+Only code running in the BIOS reads the BIOS image; other reads return the BIOS latch, the last opcode fetched from it ([HLE BIOS](./bios.md#generated-image)). Unmapped addresses return the opcode the CPU prefetched last (open bus), as [GBATEK](https://problemkaputt.de/gbatek.htm#gbaunpredictablethings) describes. In Thumb code running from IWRAM, the half that keeps the old bus value is approximated by the halfword at `pc + 2`.
 
 ## Cartridge backup
 

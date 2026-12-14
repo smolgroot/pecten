@@ -4,6 +4,8 @@
 //! test in its result register (0 when every test passed): r12 for the ARM-state
 //! suites and r7 for `thumb.gba`.
 
+mod common;
+
 use pecten::{GbaCore, SCREEN_WIDTH, StateError};
 
 const IDLE_LOOP: u32 = 0xEAFF_FFFE;
@@ -176,9 +178,8 @@ fn save_state_restored_in_a_new_core_replays_identically() {
 /// depends on what ran before the state was saved.
 #[test]
 fn save_state_restored_in_a_new_core_replays_protected_bios_reads() {
-    let mut rom = include_bytes!("fixtures/gba-tests/arm.gba")[..0xC0].to_vec();
-    for opcode in [
-        0xE3A0_0001u32, // MOV r0, #1
+    let rom = common::arm_rom(&[
+        0xE3A0_0001,    // MOV r0, #1
         0xE3A0_1001,    // MOV r1, #1
         0xEF06_0000,    // SWI 0x06                    (Div, changes the latch)
         0xE3A0_2000,    // MOV r2, #0
@@ -186,9 +187,7 @@ fn save_state_restored_in_a_new_core_replays_protected_bios_reads() {
         0xE592_1000,    // loop: LDR r1, [r2]          (protected BIOS read)
         0xE1C3_10B0,    // STRH r1, [r3]               (show it as the backdrop color)
         0xEAFF_FFFC,    // B loop
-    ] {
-        rom.extend(opcode.to_le_bytes());
-    }
+    ]);
     let mut original = GbaCore::new();
     original.load_rom(&rom).unwrap();
     record(&mut original, 2);
