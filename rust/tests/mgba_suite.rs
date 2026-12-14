@@ -25,9 +25,7 @@ const RELEASE_FRAMES: usize = 3;
 struct Suite {
     /// The name the suite logs in its `BEGIN:` line, in menu order.
     name: &'static str,
-    /// Number of results the suite reports, which is fixed by the pinned ROM. (BIOS math's
-    /// 615 is 123 tests times five registers, counted in the source: the core stops with an
-    /// error before the suite logs its total.)
+    /// Number of results the suite reports, which is fixed by the pinned ROM.
     total: u32,
     /// Lowest pass count the core is allowed to score.
     baseline: u32,
@@ -42,7 +40,7 @@ const SUITES: [Suite; 13] = [
     Suite {
         name: "Memory tests",
         total: 1552,
-        baseline: 1344,
+        baseline: 1374,
         budget: 1000,
     },
     Suite {
@@ -90,7 +88,7 @@ const SUITES: [Suite; 13] = [
     Suite {
         name: "BIOS math tests",
         total: 615,
-        baseline: 0,
+        baseline: 384,
         budget: 1000,
     },
     Suite {
