@@ -149,12 +149,13 @@ fn clock_cartridge(rng: &mut Rng) -> Vec<u8> {
 }
 
 /// Random halfword, word, and byte accesses to the clock port, mostly with the chip selected so
-/// that transfers get past the command, under arbitrary host times.
+/// that transfers get past the command, under arbitrary host times and offsets.
 fn poke_clock_port(core: &mut GbaCore, rng: &mut Rng, accesses: usize) {
     for _ in 0..accesses {
         let address = 0x0800_00C0 + rng.below(12) as u32;
         match rng.below(64) {
             0 => core.set_local_time(rng.next_u64() as i64 >> rng.below(64)),
+            5 => core.load_clock_offset(rng.next_u64() as i64 >> rng.below(64)),
             1 => core.memory.write_u32(address, rng.next_u32()),
             2 => core.memory.write_u8(address, rng.next_u32() as u8),
             3 => core.memory.write_u16(address, rng.next_u32() as u16),

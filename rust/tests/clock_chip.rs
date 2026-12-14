@@ -314,16 +314,128 @@ fn a_host_time_outside_the_chips_calendar_wraps_into_it() {
 }
 
 #[test]
-fn writes_to_the_date_and_time_are_accepted_and_leave_the_clock_running() {
+fn a_written_date_and_time_continue_with_the_host_time() {
     let mut core = clock_core();
     core.set_local_time(JULY_9_2024);
-    write_chip(&mut core, WRITE_DATE_TIME, &[0x05, 0x06, 0x07, 1, 0x08, 0x09, 0x10]);
-    write_chip(&mut core, WRITE_TIME, &[0xFF, 0xFF, 0xFF]);
-    assert_eq!(
-        read_chip(&mut core, READ_DATE_TIME, 7),
-        [0x24, 0x07, 0x09, 2, 0x95, 0x04, 0x59]
-    );
-    assert_eq!(read_chip(&mut core, READ_STATUS, 1), [STATUS_24_HOUR]);
+    let written = [0x05, 0x12, 0x31, 6, 0xA3, 0x59, 0x58]; // Saturday, 2005-12-31
+    write_chip(&mut core, WRITE_DATE_TIME, &written);
+    assert_eq!(read_chip(&mut core, READ_DATE_TIME, 7), written);
+
+    core.set_local_time(JULY_9_2024 + 2);
+    assert_eq!(read_chip(&mut core, READ_DATE_TIME, 7), [0x06, 0x01, 0x01, 0, 0x00, 0x00, 0x00]);
+}
+
+#[test]
+fn a_written_time_keeps_the_date() {
+    let mut core = clock_core();
+    core.set_local_time(JULY_9_2024);
+    write_chip(&mut core, WRITE_TIME, &[0x00, 0x01, 0x02]);
+    let july_9 = [0x24, 0x07, 0x09, 2];
+    assert_eq!(read_chip(&mut core, READ_DATE_TIME, 7), [&july_9[..], &[0x00, 0x01, 0x02]].concat());
+    write_chip(&mut core, WRITE_TIME, &[0xA3, 0x59, 0x59]);
+    assert_eq!(read_chip(&mut core, READ_DATE_TIME, 7), [&july_9[..], &[0xA3, 0x59, 0x59]].concat());
+    core.set_local_time(JULY_9_2024 + 1);
+    assert_eq!(read_chip(&mut core, READ_DATE_TIME, 7), [0x24, 0x07, 0x10, 3, 0x00, 0x00, 0x00]);
+}
+
+#[test]
+fn a_written_day_of_the_week_is_kept_whatever_the_date() {
+    for weekday in 0..7 {
+        let mut core = clock_core();
+        core.set_local_time(JULY_9_2024);
+        let written = [0x24, 0x02, 0x28, weekday, 0xA3, 0x59, 0x59];
+        write_chip(&mut core, WRITE_DATE_TIME, &written);
+        assert_eq!(read_chip(&mut core, READ_DATE_TIME, 7), written);
+        write_chip(&mut core, WRITE_TIME, &[0xA3, 0x59, 0x58]);
+        core.set_local_time(JULY_9_2024 + 2);
+        let next_day = [0x24, 0x02, 0x29, (weekday + 1) % 7, 0x00, 0x00, 0x00];
+        assert_eq!(read_chip(&mut core, READ_DATE_TIME, 7), next_day);
+    }
+}
+
+#[test]
+fn a_time_written_in_12_hour_mode_takes_the_pm_flag() {
+    // Hour written in 12-hour mode, then the hour register in 24-hour mode.
+    for (written, shown) in [(0x00, 0x00), (0x11, 0x11), (0x80, 0x92), (0x91, 0xA3)] {
+        let mut core = clock_core();
+        write_chip(&mut core, WRITE_STATUS, &[0x00]);
+        write_chip(&mut core, WRITE_TIME, &[written, 0x30, 0x00]);
+        assert_eq!(read_chip(&mut core, READ_TIME, 1), [written]);
+        write_chip(&mut core, WRITE_STATUS, &[STATUS_24_HOUR]);
+        assert_eq!(read_chip(&mut core, READ_TIME, 1), [shown]);
+    }
+}
+
+/// The data sheet's "None-existent data processing" table and its end-of-month correction.
+#[test]
+fn written_data_that_does_not_exist_is_corrected() {
+    let valid = [0x24, 0x07, 0x09, 2, 0x10, 0x20, 0x30];
+    // Register, the values written to it, and what it then reads.
+    let cases: [(usize, &[u8], u8); 6] = [
+        (0, &[0x0A, 0x9F, 0xA0, 0xFF], 0x00),
+        (1, &[0x00, 0x13, 0x19, 0x0A, 0x1F], 0x01),
+        (2, &[0x00, 0x32, 0x39, 0x0A, 0x2F], 0x01),
+        (3, &[7], 0),
+        (4, &[0x24, 0x29, 0x30, 0x3F, 0x0A, 0x1F], 0x00),
+        (5, &[0x60, 0x79, 0x0A, 0x5F], 0x00),
+    ];
+    for (register, values, corrected) in cases {
+        for &value in values {
+            let (mut written, mut expected) = (valid, valid);
+            written[register] = value;
+            expected[register] = corrected;
+            let mut core = clock_core();
+            write_chip(&mut core, WRITE_DATE_TIME, &written);
+            let shown = read_chip(&mut core, READ_DATE_TIME, 7);
+            assert_eq!(shown, expected, "register {register}: {value:#04X}");
+        }
+    }
+    for value in [0x12, 0x19, 0x0A, 0x1F] {
+        let mut core = clock_core();
+        write_chip(&mut core, WRITE_STATUS, &[0x00]);
+        write_chip(&mut core, WRITE_TIME, &[value, 0x20, 0x30]);
+        assert_eq!(read_chip(&mut core, READ_TIME, 3), [0x00, 0x20, 0x30], "{value:#04X}");
+    }
+}
+
+#[test]
+fn written_seconds_that_do_not_exist_carry_into_the_minute_a_second_later() {
+    for second in [0x60, 0x79, 0x0A, 0x5F] {
+        let mut core = clock_core();
+        core.set_local_time(JULY_9_2024);
+        write_chip(&mut core, WRITE_TIME, &[0x10, 0x20, second]);
+        core.set_local_time(JULY_9_2024 + 1);
+        assert_eq!(read_chip(&mut core, READ_TIME, 3), [0x10, 0x21, 0x00], "{second:#04X}");
+    }
+}
+
+#[test]
+fn a_written_day_past_the_end_of_its_month_becomes_the_first_of_the_next() {
+    let cases = [
+        ([0x23, 0x02, 0x29], [0x23, 0x03, 0x01]),
+        ([0x24, 0x02, 0x30], [0x24, 0x03, 0x01]),
+        ([0x24, 0x02, 0x31], [0x24, 0x03, 0x01]),
+        ([0x24, 0x04, 0x31], [0x24, 0x05, 0x01]),
+        ([0x24, 0x02, 0x29], [0x24, 0x02, 0x29]),
+        ([0x99, 0x12, 0x31], [0x99, 0x12, 0x31]),
+    ];
+    for (written, shown) in cases {
+        let mut core = clock_core();
+        write_chip(&mut core, WRITE_DATE_TIME, &[&written[..], &[0, 0, 0, 0]].concat());
+        assert_eq!(read_chip(&mut core, READ_DATE_TIME, 3), shown);
+    }
+}
+
+#[test]
+fn reset_sets_the_clock_to_the_start_of_its_calendar() {
+    for command in [RESET, RESET | 1] {
+        let mut core = clock_core();
+        core.set_local_time(JULY_9_2024);
+        write_chip(&mut core, command, &[]);
+        assert_eq!(read_chip(&mut core, READ_DATE_TIME, 7), [0x00, 0x01, 0x01, 0, 0, 0, 0]);
+        core.set_local_time(JULY_9_2024 + 61);
+        assert_eq!(read_chip(&mut core, READ_DATE_TIME, 7), [0x00, 0x01, 0x01, 0, 0, 1, 1]);
+    }
 }
 
 #[test]
@@ -508,4 +620,68 @@ fn loading_a_state_leaves_the_clock_at_the_host_time() {
     core.set_local_time(JULY_9_2024 + 3600);
     core.load_state(&state).unwrap();
     assert_eq!(read_chip(&mut core, READ_TIME, 3), [0x96, 0x04, 0x59]);
+}
+
+#[test]
+fn the_host_learns_of_a_changed_offset_and_restores_it() {
+    let mut core = clock_core();
+    core.set_local_time(JULY_9_2024);
+    assert_eq!(core.clock_offset(), 0);
+    read_chip(&mut core, READ_DATE_TIME, 7);
+    // Writing the time the clock already shows changes nothing.
+    write_chip(&mut core, WRITE_TIME, &[0x95, 0x04, 0x59]);
+    assert!(!core.take_clock_offset_dirty());
+
+    write_chip(&mut core, WRITE_TIME, &[0x94, 0x04, 0x58]);
+    assert_eq!(core.clock_offset(), -3601);
+    assert!(core.take_clock_offset_dirty());
+    assert!(!core.take_clock_offset_dirty(), "reported once");
+
+    // The next session, ten seconds later.
+    let mut core = clock_core();
+    core.load_clock_offset(-3601);
+    core.set_local_time(JULY_9_2024 + 10);
+    assert_eq!(read_chip(&mut core, READ_TIME, 3), [0x94, 0x05, 0x08]);
+    assert!(!core.take_clock_offset_dirty(), "restoring is not a change by the game");
+}
+
+#[test]
+fn each_cartridge_starts_without_an_offset() {
+    let mut core = clock_core();
+    write_chip(&mut core, WRITE_TIME, &[0x12, 0x00, 0x00]);
+    core.load_rom(&rom(b"SIIRTC_V001")).unwrap();
+    assert_eq!(core.clock_offset(), 0);
+    assert!(!core.take_clock_offset_dirty());
+}
+
+#[test]
+fn loading_a_state_leaves_a_clock_set_afterwards_alone() {
+    let mut core = clock_core();
+    core.set_local_time(JULY_9_2024);
+    write_chip(&mut core, WRITE_TIME, &[0x08, 0x00, 0x00]);
+    core.take_clock_offset_dirty();
+    let state = core.save_state();
+
+    let written = [0x30, 0x01, 0x02, 4, 0x09, 0x10, 0x11];
+    write_chip(&mut core, WRITE_DATE_TIME, &written);
+    let offset = core.clock_offset();
+    core.load_state(&state).unwrap();
+    assert_eq!(core.clock_offset(), offset);
+    assert!(core.take_clock_offset_dirty(), "the change is still reported");
+    assert_eq!(read_chip(&mut core, READ_DATE_TIME, 7), written);
+}
+
+#[test]
+fn extreme_offsets_and_host_times_do_not_panic() {
+    for offset in [i64::MIN, -1, i64::MAX] {
+        for seconds in [i64::MIN, 0, i64::MAX] {
+            let mut core = clock_core();
+            core.set_local_time(seconds);
+            core.load_clock_offset(offset);
+            read_chip(&mut core, READ_DATE_TIME, 7);
+            write_chip(&mut core, WRITE_TIME, &[0xA3, 0x59, 0x59]);
+            write_chip(&mut core, WRITE_DATE_TIME, &[0xFF; 7]);
+            read_chip(&mut core, READ_DATE_TIME, 7);
+        }
+    }
 }

@@ -255,19 +255,22 @@ function App() {
     const backupType = emulator.backup_type()
     try {
       romHash = await hashRom(rom)
+      // The same ROM may still be running: store what it has changed before reading it back.
+      if (activeGame?.romHash === romHash) flushSaveRef.current?.()
       let backupSavedAt = 0
-      // EEPROM size is only known once the game runs, so check the type, not the data.
-      if (backupType !== 'none') {
-        try {
-          const stored = await loadBackup(romHash, backupType)
-          if (stored) {
+      try {
+        // Cartridges without save memory can still have a clock setting.
+        const stored = await loadBackup(romHash, backupType)
+        if (stored) {
+          emulator.load_clock_offset(stored.clockOffset)
+          if (stored.data.byteLength > 0) {
             emulator.load_backup(new Uint8Array(stored.data))
             backupSavedAt = stored.savedAt
             saveStatus = `, ${backupType} save loaded`
           }
-        } catch (error) {
-          saveStatus = `, ${describeError(error).message}`
         }
+      } catch (error) {
+        saveStatus = `, ${describeError(error).message}`
       }
       if (resume) {
         try {
@@ -609,7 +612,7 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
       // A snapshot keeps the game's memory from before the import, which would overwrite it.
       discardSuspendRef.current = true
       await deleteSuspendState(game.romHash)
-      await storeBackup(game.romHash, game.backupType, pendingImport.data)
+      await storeBackup(game.romHash, game.backupType, { data: pendingImport.data })
       await onRestart(game, `Imported ${pendingImport.name}; the game restarted with it`)
     } catch (error) {
       discardSuspendRef.current = false
@@ -771,17 +774,21 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
   }, [game, settings.sound, onRuntimeError])
 
   useEffect(() => {
-    if (!game || game.backupType === 'none') return
+    if (!game) return
     let savePending = false
+    // Set when only the clock changed, so the stored save memory is left as it is.
+    let clockPending = false
     let quietFrames = 0
     const flushSave = () => {
-      if (!savePending) return
+      if (!savePending && !clockPending) return
+      const data = savePending ? game.emulator.backup_data() : undefined
+      const clockOffset = game.emulator.clock_offset()
       savePending = false
-      const data = game.emulator.backup_data()
+      clockPending = false
       // Taken now: the canvas is gone once the page has unmounted.
       const screenshot = canvasRef.current ? fileToImage(game.emulator.frame()) : undefined
-      void storeBackup(game.romHash, game.backupType, data).then(() => {
-        showToast('Game saved')
+      void storeBackup(game.romHash, game.backupType, { data, clockOffset }).then(() => {
+        showToast(data ? 'Game saved' : 'Clock setting saved')
         if (screenshot) onSnapshot(game.name, screenshot)
       }).catch((error: unknown) => {
         showToast(`Could not store save data: ${describeError(error).message}`, 'error')
@@ -789,10 +796,13 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
       })
     }
     const trackSaveWrites = () => {
-      if (game.emulator.take_backup_dirty()) {
-        savePending = true
+      const saveChanged = game.emulator.take_backup_dirty()
+      const clockChanged = game.emulator.take_clock_offset_dirty()
+      if (saveChanged || clockChanged) {
+        savePending ||= saveChanged
+        clockPending ||= clockChanged
         quietFrames = 0
-      } else if (savePending && ++quietFrames >= SAVE_QUIET_FRAMES) {
+      } else if ((savePending || clockPending) && ++quietFrames >= SAVE_QUIET_FRAMES) {
         flushSave()
       }
     }

@@ -10,6 +10,7 @@ The WebAssembly boundary keeps the browser app and the emulator core separate.
 - `set_pressed_keys(mask)` sets the pressed buttons (bit 0 A, 1 B, 2 Select, 3 Start, 4 Right, 5 Left, 6 Up, 7 Down, 8 R, 9 L).
 - `set_local_time(seconds)` gives the cartridge clock the player's local date and time, as whole seconds since 1970-01-01 00:00:00 in that same local time ([Memory Map](../rust-core/memory-map.md#cartridge-clock)). The core keeps the value until the next call and never reads a system clock. Without a call the clock shows 2000-01-01 00:00:00, so headless runs are repeatable.
 - `backup_type()`, `backup_data()`, `load_backup(data)`, and `take_backup_dirty()` expose cartridge save memory ([Memory Map](../rust-core/memory-map.md#cartridge-backup)).
+- `clock_offset()`, `load_clock_offset(seconds)`, and `take_clock_offset_dirty()` expose the clock setting in the same way: the whole seconds from the local time to the time the cartridge clock shows, which change when a game sets its clock.
 - `save_state()`, `load_state(data)`, and `frame()` snapshot and restore the whole machine (see below) and return the current frame for redrawing after a load.
 - `take_audio_samples()` and `audio_sample_rate()` expose interleaved stereo audio at 32,768 Hz ([Audio](../rust-core/apu.md)).
 - `run_rom(rom, steps)`, `run_thumb_rom(rom, steps)`, and `hello(name)` remain for the demos and smoke tests.
@@ -49,7 +50,7 @@ The Sound setting is a mute toggle plus a volume slider (a `GainNode` after the 
 
 The browser loads the WASM module, sends ROM bytes, key state, and stored save data in, and receives RGBA frames and save data out. `src/wasmBridge.ts` types the generated bindings. `src/keypad.ts` maps keyboard input by physical key position (`KeyboardEvent.code`): arrows for the D-pad, X/Z for A/B, A/S for L/R, Enter for Start, and Shift for Select. Keys are released when the page loses focus. `src/TouchControls.tsx` reports the on-screen buttons as a separate mask, and the page sends the OR of both, so neither input releases the other's buttons ([Controls](../manual/controls.md)).
 
-`src/backupStorage.ts` stores save data in its own IndexedDB database (`gba-wasm-saves`), keyed by the SHA-256 of the ROM, as versioned records (`version`, `backupType`, `data`, `savedAt`). The emulator page persists a save once the game has stopped writing for 30 frames, when the page is hidden, and before the emulator is replaced. Records with an unknown version or a different save type are reported and not loaded. Write failures, such as storage quota, are shown in the status bar.
+`src/backupStorage.ts` stores save data in its own IndexedDB database (`gba-wasm-saves`), keyed by the SHA-256 of the ROM, as versioned records (`version`, `backupType`, `data`, `savedAt`, and the optional `clockOffset`). The emulator page persists a save once the game has stopped writing for 30 frames, when the page is hidden, and before the emulator is replaced. A clock set in the game is persisted the same way. `storeBackup` keeps whatever it is not given: setting only the clock leaves the save data and `savedAt` alone, and importing a save keeps `clockOffset`. A missing or invalid `clockOffset` loads as zero, so older records need no migration. A game that has set its clock but never saved, or has no save memory, gets a record with empty `data`, which is not loaded into the core. Records with an unknown version or a different save type are reported and not loaded, and a clock setting alone never replaces them. Write failures, such as storage quota, are shown in the status bar.
 
 ## Save states
 
@@ -58,7 +59,7 @@ The browser loads the WASM module, sends ROM bytes, key state, and stored save d
 - the keys currently held, so live input wins;
 - the idle-loop detector's cache;
 - buffered audio;
-- the local time from the host. Loading a state never moves the clock back; only a clock transfer in progress finishes with the time it started with;
+- the local time from the host and the clock offset, which belongs to the game's save. Loading a state never moves the clock back; only a clock transfer in progress finishes with the time it started with;
 - the contents of the cartridge save memory. Loading a state never rolls back the game's own save file. The save chip's command state is included.
 
 `load_state` checks the magic, the version, and the ROM fingerprint, restores into a copy, and swaps it in only on success, so a rejected state leaves the running game untouched. Only the current format version (2, which added the BIOS latch and the clock chip's port registers, transfer in progress, and status register) loads; older states are refused, not converted. Each struct implements `State` through `impl_state!`, which destructures the struct exhaustively: adding a field without saving or explicitly skipping it fails to compile.
