@@ -28,7 +28,7 @@ Wait states, the prefetch buffer, serial/link hardware, and several BIOS service
 1. **User Manual:** how to play, for everyone
 2. **Development:** project goals and the build and test workflow
 3. **Architecture:** how the emulator core, browser shell, and WebAssembly boundary fit together
-4. **Rust Core:** each emulator subsystem in detail: [memory map](./rust-core/memory-map.md), [CPU](./rust-core/thumb-cpu.md), [BIOS](./rust-core/bios.md), [GPU](./rust-core/gpu-core.md), [audio](./rust-core/apu.md), and [testing](./rust-core/testing-strategy.md)
+4. **Rust Core:** each emulator subsystem in detail: [memory map](./rust-core/memory-map.md), [CPU](./rust-core/thumb-cpu.md), [BIOS](./rust-core/bios.md), [GPU](./rust-core/gpu-core.md), [audio](./rust-core/apu.md), [testing](./rust-core/testing-strategy.md), and [performance](./rust-core/performance.md)
 
 ## Quick links
 

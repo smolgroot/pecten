@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Pecten benchmark</title>
+    <style>
+      body { margin: 24px; background: #19171e; color: #e2e3dc; font: 14px/1.6 monospace; }
+      table { border-collapse: collapse; }
+      th, td { padding: 4px 14px 4px 0; text-align: right; }
+      th:first-child, td:first-child { text-align: left; }
+    </style>
+  </head>
+  <body>
+    <h1>Pecten benchmark</h1>
+    <p id="status">Loading…</p>
+    <table>
+      <thead><tr><th>workload</th><th>fps</th><th>spread</th><th>ns/step</th><th>of native</th></tr></thead>
+      <tbody id="results"></tbody>
+    </table>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

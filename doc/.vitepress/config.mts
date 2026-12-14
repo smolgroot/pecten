@@ -55,6 +55,7 @@ export default withMermaid(defineConfig({
           { text: 'GPU Core', link: '/rust-core/gpu-core' },
           { text: 'Audio (APU)', link: '/rust-core/apu' },
           { text: 'Testing Strategy', link: '/rust-core/testing-strategy' },
+          { text: 'Performance', link: '/rust-core/performance' },
         ],
       },
     ],
