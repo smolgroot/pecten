@@ -18,7 +18,10 @@ export type StoredBackup = {
   backupType: string
   /** The save memory; empty when the game has set its clock but never saved. */
   data: ArrayBuffer
-  /** When the save memory was stored; setting the clock alone does not change it. */
+  /**
+   * When the save memory was stored. Setting the clock alone does not change it, but sets it on a
+   * new record, whose save memory is empty.
+   */
   savedAt: number
   /** Seconds from the local time to the cartridge clock. Absent when zero and on older records. */
   clockOffset?: number
