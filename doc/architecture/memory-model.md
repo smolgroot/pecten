@@ -28,4 +28,4 @@ I/O registers are stored in the I/O array with their documented read and write m
 
 - Memory wait states and the prefetch buffer are not modeled; instruction timings are estimates ([Timing](../rust-core/thumb-cpu.md#timing)).
 - Unmapped addresses read the last prefetched opcode (open bus); write-only registers still read `0`.
-- BIOS read protection returns a modeled latch value, which is not saved in save states ([HLE BIOS](../rust-core/bios.md#generated-image)).
+- BIOS read protection returns a modeled latch value, which save states include ([HLE BIOS](../rust-core/bios.md#generated-image)).
