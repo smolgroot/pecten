@@ -1,5 +1,11 @@
 use super::*;
 
+const SOUNDBIAS_ADDR: u32 = 0x0400_0088;
+
+/// What `GetBiosChecksum` returns on a Game Boy Advance (GBATEK "SWI 0Dh"). It is not the
+/// checksum of the generated HLE image.
+const BIOS_CHECKSUM: u32 = 0xBAAE_187F;
+
 impl ThumbCpu {
     pub(super) fn bios_instruction_cycles(&self, service: u32) -> u32 {
         match service {
@@ -13,6 +19,7 @@ impl ThumbCpu {
         }
     }
 
+    /// RegisterRamReset acts on flag bits 0-7, the ones GBATEK documents, and ignores the rest.
     pub(super) fn register_ram_reset(&self, memory: &mut MemoryMap, flags: u32) {
         if flags & (1 << 0) != 0 {
             memory.ewram.fill(0);
@@ -71,6 +78,9 @@ impl ThumbCpu {
     }
 
     pub(super) fn cpu_set(&self, memory: &mut MemoryMap) {
+        if source_in_bios(self.registers[0]) {
+            return;
+        }
         let control = self.registers[2];
         let word_transfer = control & (1 << 26) != 0;
         let fixed_source = control & (1 << 24) != 0;
@@ -95,6 +105,9 @@ impl ThumbCpu {
     }
 
     pub(super) fn cpu_fast_set(&self, memory: &mut MemoryMap) {
+        if source_in_bios(self.registers[0]) {
+            return;
+        }
         let control = self.registers[2];
         let fixed_source = control & (1 << 24) != 0;
         // The count is in words, rounded up to whole 8-word (32-byte) blocks.
@@ -167,7 +180,7 @@ impl ThumbCpu {
                 self.soft_reset(memory);
                 Ok(())
             }
-            0x01 if self.registers[0] & !0xFF == 0 => {
+            0x01 => {
                 self.register_ram_reset(memory, self.registers[0]);
                 Ok(())
             }
@@ -210,17 +223,24 @@ impl ThumbCpu {
                 } else {
                     (self.registers[1] as i32, self.registers[0] as i32)
                 };
-                // The hardware BIOS loops forever on division by zero.
-                if denominator == 0 {
-                    return Err(CpuError::UnsupportedBiosCall {
-                        address,
-                        state,
-                        service,
-                    });
-                }
-                let quotient = numerator.wrapping_div(denominator);
+                let (quotient, remainder) = match (numerator, denominator) {
+                    (-1, 0) => (-1, numerator),
+                    (0 | 1, 0) => (1, numerator),
+                    // The hardware BIOS loops forever on any other division by zero.
+                    (_, 0) => {
+                        return Err(CpuError::UnsupportedBiosCall {
+                            address,
+                            state,
+                            service,
+                        });
+                    }
+                    _ => (
+                        numerator.wrapping_div(denominator),
+                        numerator.wrapping_rem(denominator),
+                    ),
+                };
                 self.registers[0] = quotient as u32;
-                self.registers[1] = numerator.wrapping_rem(denominator) as u32;
+                self.registers[1] = remainder as u32;
                 self.registers[3] = quotient.unsigned_abs();
                 Ok(())
             }
@@ -249,6 +269,10 @@ impl ThumbCpu {
                 self.cpu_fast_set(memory);
                 Ok(())
             }
+            0x0D => {
+                self.registers[0] = BIOS_CHECKSUM;
+                Ok(())
+            }
             0x0E => {
                 self.bg_affine_set(memory);
                 Ok(())
@@ -257,14 +281,18 @@ impl ThumbCpu {
                 self.obj_affine_set(memory);
                 Ok(())
             }
-            0x11..=0x15 => {
+            0x10..=0x18 => {
                 let source = self.registers[0];
                 let (data, unit_size) = match service {
+                    0x10 => (bit_unpack(memory, source, self.registers[2]), 4),
                     0x11 => (lz77_decompress(memory, source), 1),
                     0x12 => (lz77_decompress(memory, source), 2),
                     0x13 => (huffman_decompress(memory, source), 4),
                     0x14 => (run_length_decompress(memory, source), 1),
-                    _ => (run_length_decompress(memory, source), 2),
+                    0x15 => (run_length_decompress(memory, source), 2),
+                    0x16 => (diff_unfilter(memory, source, 1, 1), 1),
+                    0x17 => (diff_unfilter(memory, source, 1, 2), 2),
+                    _ => (diff_unfilter(memory, source, 2, 2), 2),
                 };
                 let Some(data) = data else {
                     return Err(CpuError::UnsupportedBiosCall {
@@ -274,6 +302,13 @@ impl ThumbCpu {
                     });
                 };
                 write_decompressed(memory, self.registers[1], &data, unit_size);
+                Ok(())
+            }
+            0x19 => {
+                // The hardware BIOS steps the level there gradually; only the end is modeled.
+                let level = if self.registers[0] == 0 { 0 } else { 0x200 };
+                let upper_bits = memory.read_u16(SOUNDBIAS_ADDR) & !0x3FF;
+                memory.write_u16(SOUNDBIAS_ADDR, upper_bits | level);
                 Ok(())
             }
             0x1F => {
@@ -309,11 +344,17 @@ pub(super) fn write_decompressed(
     }
 }
 
+/// Whether a service must refuse this source, as the hardware BIOS does to keep its own
+/// contents from being copied out. It tests address bits 25-27 only.
+pub(super) fn source_in_bios(source: u32) -> bool {
+    source & 0x0E00_0000 == 0
+}
+
 /// Reads a BIOS compression header and returns the decompressed size. Like the hardware
 /// BIOS, the type nibble is not checked; sources in the BIOS region (bits 25-27 clear)
 /// make the call return without action, which is modeled as an empty output.
 pub(super) fn compression_header(memory: &MemoryMap, source: u32) -> Option<usize> {
-    if source & 0x0E00_0000 == 0 {
+    if source_in_bios(source) {
         return Some(0);
     }
     Some((memory.read_u32(source & !3) >> 8) as usize)
@@ -362,6 +403,71 @@ pub(super) fn huffman_decompress(memory: &MemoryMap, source: u32) -> Option<Vec<
                 }
             }
         }
+    }
+    Some(output)
+}
+
+/// Expands the units of a BIOS `BitUnPack` source, lowest bits first, into whole words. The
+/// information at `info` holds the source length in bytes (16 bits), the source and
+/// destination unit widths in bits (8 bits each), and the data offset. Empty sources and
+/// sources in the BIOS region expand to nothing. Returns `None` for an unsupported width.
+pub(super) fn bit_unpack(memory: &MemoryMap, source: u32, info: u32) -> Option<Vec<u8>> {
+    let length = u32::from(memory.read_u16(info));
+    if length == 0 || source_in_bios(source) {
+        return Some(Vec::new());
+    }
+    let source_width = u32::from(memory.read_u8(info.wrapping_add(2)));
+    let width = u32::from(memory.read_u8(info.wrapping_add(3)));
+    if !matches!(source_width, 1 | 2 | 4 | 8) || !matches!(width, 1 | 2 | 4 | 8 | 16 | 32) {
+        return None;
+    }
+    let offset = memory.read_u32(info.wrapping_add(4));
+    let offset_zero_units = offset & (1 << 31) != 0;
+    let offset = offset & !(1 << 31);
+
+    let mut output = Vec::new();
+    let (mut word, mut filled_bits) = (0u32, 0);
+    for index in 0..length {
+        let byte = u32::from(memory.read_u8(source.wrapping_add(index)));
+        for shift in (0..8).step_by(source_width as usize) {
+            let mut unit = (byte >> shift) & ((1 << source_width) - 1);
+            if unit != 0 || offset_zero_units {
+                unit += offset;
+            }
+            word |= unit << filled_bits;
+            filled_bits += width;
+            if filled_bits == 32 {
+                output.extend_from_slice(&word.to_le_bytes());
+                (word, filled_bits) = (0, 0);
+            }
+        }
+    }
+    Some(output)
+}
+
+/// Decodes BIOS difference-filtered data (header type 8): each unit of `data_size` bytes is
+/// the sum of the differences so far. The header's unit size is ignored like its type, and a
+/// size that ends inside a `write_size` unit is completed with the next decoded data, as the
+/// BIOS does.
+pub(super) fn diff_unfilter(
+    memory: &MemoryMap,
+    source: u32,
+    data_size: u32,
+    write_size: usize,
+) -> Option<Vec<u8>> {
+    let size = compression_header(memory, source)?.next_multiple_of(write_size);
+    let mut output = Vec::with_capacity(size);
+    let mut cursor = (source & !3).wrapping_add(4);
+    let mut value = 0u16;
+    while output.len() < size {
+        if data_size == 1 {
+            value = value.wrapping_add(u16::from(memory.read_u8(cursor)));
+            output.push(value as u8);
+        } else {
+            value = value.wrapping_add(memory.read_u16(cursor));
+            output.extend_from_slice(&value.to_le_bytes());
+        }
+        cursor = cursor.wrapping_add(data_size);
     }
     Some(output)
 }
@@ -633,6 +739,31 @@ mod tests {
         assert_eq!(memory.read_u32(0x0300_0040), 0x1234_5678);
     }
 
+    #[test]
+    fn cpuset_and_cpufastset_write_nothing_from_a_source_in_the_bios_region() {
+        let mut memory = MemoryMap::new();
+        memory.load_cartridge(&program(&[0xDF0B, 0xDF0B, 0xDF0B, 0xDF0C, 0xDF0C]));
+        for word in 0..8 {
+            memory.write_u32(0x0200_0000 + word * 4, 0xAAAA_AAAA);
+        }
+        let mut cpu = ThumbCpu::new(ROM_BASE);
+        for (source, control) in [
+            (0x0000_0000, 8),                         // CpuSet, halfwords
+            (0x0000_0100, (1 << 26) | 8),             // CpuSet, words
+            (0x0000_3FFC, (1 << 26) | (1 << 24) | 8), // CpuSet, word fill
+            (0x0000_0100, 8),                         // CpuFastSet, copy
+            (0x0000_0100, (1 << 24) | 8),             // CpuFastSet, fill
+        ] {
+            cpu.registers[0] = source;
+            cpu.registers[1] = 0x0200_0000;
+            cpu.registers[2] = control;
+            cpu.step(&mut memory).unwrap();
+            for word in 0..8 {
+                assert_eq!(memory.read_u32(0x0200_0000 + word * 4), 0xAAAA_AAAA);
+            }
+        }
+    }
+
     /// "ABCABCABCX" as header + flags + literal A/B/C + back-reference(len 6, distance 3) + X.
     const LZ77_SAMPLE: [u8; 13] = [
         0x10, 0x0A, 0x00, 0x00, // type 1, size 10
@@ -697,10 +828,10 @@ mod tests {
     #[test]
     fn decompression_services_skip_sources_in_the_bios_region() {
         let mut memory = MemoryMap::new();
-        memory.load_cartridge(&program(&[0xDF11, 0xDF13, 0xDF14]));
+        memory.load_cartridge(&program(&[0xDF11, 0xDF13, 0xDF14, 0xDF16, 0xDF17, 0xDF18]));
         memory.write_u32(0x0200_0000, 0xAAAA_AAAA);
         let mut cpu = ThumbCpu::new(ROM_BASE);
-        for _ in 0..3 {
+        for _ in 0..6 {
             cpu.registers[0] = 0x0000_0100;
             cpu.registers[1] = 0x0200_0000;
             cpu.step(&mut memory).unwrap();
@@ -758,6 +889,117 @@ mod tests {
         assert_eq!(memory.read_u16(0x0300_0006), 0x100);
         assert_eq!(memory.read_u32(0x0300_0008) as i32, (64 - 120) << 8);
         assert_eq!(memory.read_u32(0x0300_000C) as i32, (32 - 80) << 8);
+    }
+
+    /// Calls a service from Thumb code and returns r0, r1, and r3.
+    fn call_math_service(service: u16, r0: u32, r1: u32) -> Result<[u32; 3], CpuError> {
+        let mut memory = MemoryMap::new();
+        memory.load_cartridge(&program(&[0xDF00 | service]));
+        let mut cpu = ThumbCpu::new(ROM_BASE);
+        cpu.registers[0] = r0;
+        cpu.registers[1] = r1;
+        cpu.step(&mut memory)?;
+        Ok([cpu.registers[0], cpu.registers[1], cpu.registers[3]])
+    }
+
+    #[test]
+    fn div_by_zero_returns_for_the_numerators_hardware_survives() {
+        // Hardware results recorded by the mGBA suite's BIOS math tests.
+        for (numerator, expected) in [
+            (0, [1, 0, 1]),
+            (1, [1, 1, 1]),
+            (u32::MAX, [u32::MAX, u32::MAX, 1]),
+        ] {
+            assert_eq!(call_math_service(0x06, numerator, 0), Ok(expected));
+            assert_eq!(call_math_service(0x07, 0, numerator), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn div_by_zero_reports_the_numerators_that_hang_hardware() {
+        for numerator in [2, -2i32 as u32, i32::MAX as u32, i32::MIN as u32] {
+            for (service, r0, r1) in [(0x06, numerator, 0), (0x07, 0, numerator)] {
+                assert_eq!(
+                    call_math_service(service, r0, r1),
+                    Err(CpuError::UnsupportedBiosCall {
+                        address: ROM_BASE,
+                        state: ExecutionState::Thumb,
+                        service: service as u8,
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn div_truncates_toward_zero_and_div_arm_swaps_the_operands() {
+        for (numerator, denominator, expected) in [
+            (1234, 10, [123, 4, 123]),
+            (-1234, 10, [-123, -4, 123]), // GBATEK's example
+            (1234, -10, [-123, 4, 123]),
+            (-1234, -10, [123, -4, 123]),
+            (3, 10, [0, 3, 0]),
+            (i32::MAX, 1, [i32::MAX, 0, i32::MAX]),
+            (i32::MIN, 1, [i32::MIN, 0, i32::MIN]),
+            (i32::MIN, -1, [i32::MIN, 0, i32::MIN]), // mGBA suite
+        ] {
+            let expected = expected.map(|value| value as u32);
+            let (numerator, denominator) = (numerator as u32, denominator as u32);
+            assert_eq!(
+                call_math_service(0x06, numerator, denominator),
+                Ok(expected)
+            );
+            assert_eq!(
+                call_math_service(0x07, denominator, numerator),
+                Ok(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn sqrt_rounds_down_over_the_unsigned_range() {
+        for (value, root) in [
+            (0, 0),
+            (1, 1),
+            (2, 1),
+            (3, 1),
+            (4, 2),
+            (99, 9),
+            (100, 10),
+            (0x3FFF_FFFF, 0x7FFF),
+            (0x4000_0000, 0x8000),
+            (0x8000_0000, 0xB504),
+            (0xFFFE_0000, 0xFFFE),
+            (0xFFFE_0001, 0xFFFF),
+            (0xFFFF_FFFF, 0xFFFF),
+        ] {
+            let [r0, ..] = call_math_service(0x08, value, 0).unwrap();
+            assert_eq!(r0, root, "Sqrt({value:#x})");
+        }
+    }
+
+    #[test]
+    fn arctan_matches_hardware_inside_and_beyond_its_documented_range() {
+        // Hardware results for r0, r1, and r3, recorded by the mGBA suite's BIOS math tests.
+        // Tangents beyond +/-1.0 (0x4000) are inaccurate on hardware too.
+        for (tangent, expected) in [
+            (0, [0, 0, 0xA2F9]),
+            (1, [0, 0, 0xA2F9]),
+            (0x3FFF, [0x1FFF, 0xFFFF_C002, 0x8001]),
+            (0x4000, [0x2000, 0xFFFF_C000, 0x8000]),
+            (0x4001, [0x1FFF, 0xFFFF_BFFE, 0x7FFE]),
+            (0x8000, [0x16A2, 0xFFFF_0000, 0x2_2D45]),
+            (0xC000, [0xFFFF_C360, 0x0001_C000, 0x1_0480]),
+            (0xFFFF_0000, [0x5D07, 0, 0xA2F9]),
+            (0xFFFF_C000, [0xFFFF_E000, 0xFFFF_C000, 0x8000]),
+            (0xFFFF_FFFF, [0xFFFF_FFFF, 0, 0xA2F9]),
+        ] {
+            assert_eq!(
+                call_math_service(0x09, tangent, 0),
+                Ok(expected),
+                "ArcTan({tangent:#x})"
+            );
+        }
     }
 
     #[test]
@@ -821,6 +1063,175 @@ mod tests {
         assert_eq!(&expanded, b"ZZZZabc");
     }
 
+    /// Runs BitUnPack on `source` in EWRAM with the given unpack information.
+    fn run_bit_unpack(
+        source: &[u8],
+        widths: (u8, u8),
+        offset: u32,
+        destination: u32,
+    ) -> (MemoryMap, Result<(), CpuError>) {
+        let mut memory = MemoryMap::new();
+        memory.load_cartridge(&program(&[0xDF10])); // SWI BitUnPack
+        memory.ewram[0x101..][..source.len()].copy_from_slice(source);
+        memory.write_u16(0x0200_0000, source.len() as u16);
+        memory.write_u8(0x0200_0002, widths.0);
+        memory.write_u8(0x0200_0003, widths.1);
+        memory.write_u32(0x0200_0004, offset);
+        let mut cpu = ThumbCpu::new(ROM_BASE);
+        cpu.registers[0] = 0x0200_0101; // the source needs no alignment
+        cpu.registers[1] = destination;
+        cpu.registers[2] = 0x0200_0000;
+        let result = cpu.step(&mut memory).map(|_| ());
+        (memory, result)
+    }
+
+    #[test]
+    fn bit_unpack_expands_every_source_and_destination_width_into_words() {
+        // (source bytes, source width, destination width, expected words), low bits first.
+        let cases: [(&[u8], u8, u8, &[u32]); 9] = [
+            (&[0x12, 0x34, 0x56, 0x78], 1, 1, &[0x7856_3412]),
+            (&[0b1000_0011, 0x0F], 1, 2, &[0x0055_4005]),
+            (&[0b1000_0011], 1, 4, &[0x1000_0011]),
+            (&[0b1110_0100], 2, 8, &[0x0302_0100]),
+            (&[0xBA], 4, 16, &[0x000B_000A]),
+            (&[0xBA], 4, 32, &[0xA, 0xB]),
+            (&[0x12, 0x34, 0x56, 0x78], 8, 8, &[0x7856_3412]),
+            (&[0x12, 0x34], 8, 16, &[0x0034_0012]),
+            (&[0x12, 0x34], 8, 32, &[0x12, 0x34]),
+        ];
+        for (source, source_width, width, expected) in cases {
+            let (memory, result) = run_bit_unpack(source, (source_width, width), 0, 0x0300_0000);
+            result.unwrap();
+            for (index, word) in expected.iter().enumerate() {
+                let written = memory.read_u32(0x0300_0000 + index as u32 * 4);
+                assert_eq!(
+                    written, *word,
+                    "{source_width} -> {width} bits, word {index}"
+                );
+            }
+            let end = 0x0300_0000 + expected.len() as u32 * 4;
+            assert_eq!(memory.read_u32(end), 0, "{source_width} -> {width} bits");
+        }
+    }
+
+    #[test]
+    fn bit_unpack_adds_the_offset_to_zero_units_only_when_flagged() {
+        let (memory, result) = run_bit_unpack(&[0b0000_0101], (1, 4), 2, 0x0600_0000);
+        result.unwrap();
+        assert_eq!(memory.read_u32(0x0600_0000), 0x0000_0303);
+
+        let (memory, result) = run_bit_unpack(&[0b0000_0101], (1, 4), 1 << 31 | 2, 0x0600_0000);
+        result.unwrap();
+        assert_eq!(memory.read_u32(0x0600_0000), 0x2222_2323);
+    }
+
+    #[test]
+    fn bit_unpack_does_nothing_without_source_data() {
+        // A source in the BIOS region or an empty one returns before the widths matter.
+        for (source, length) in [(0x0000_0100, 4), (0x01FF_FFFC, 4), (0x0200_0100, 0)] {
+            let mut memory = MemoryMap::new();
+            memory.load_cartridge(&program(&[0xDF10]));
+            memory.write_u16(0x0200_0000, length); // both widths are zero
+            memory.write_u32(0x0300_0000, 0xAAAA_AAAA);
+            let mut cpu = ThumbCpu::new(ROM_BASE);
+            cpu.registers[0] = source;
+            cpu.registers[1] = 0x0300_0000;
+            cpu.registers[2] = 0x0200_0000;
+
+            cpu.step(&mut memory).unwrap();
+
+            assert_eq!(memory.read_u32(0x0300_0000), 0xAAAA_AAAA);
+        }
+    }
+
+    #[test]
+    fn bit_unpack_reports_unsupported_widths_without_writing() {
+        for widths in [(0, 4), (3, 4), (16, 16), (255, 8), (1, 0), (1, 3), (8, 64)] {
+            let (memory, result) = run_bit_unpack(&[0xFF; 64], widths, 0, 0x0300_0000);
+            assert!(
+                matches!(
+                    result,
+                    Err(CpuError::UnsupportedBiosCall { service: 0x10, .. })
+                ),
+                "{widths:?}"
+            );
+            assert_eq!(memory.read_u32(0x0300_0000), 0, "{widths:?}");
+        }
+    }
+
+    #[test]
+    fn bit_unpack_drops_an_incomplete_last_word() {
+        let (memory, result) =
+            run_bit_unpack(&[0x11, 0x22, 0x33, 0x44, 0x55], (8, 8), 0, 0x0300_0000);
+        result.unwrap();
+        assert_eq!(memory.read_u32(0x0300_0000), 0x4433_2211);
+        assert_eq!(memory.read_u32(0x0300_0004), 0);
+    }
+
+    /// Runs a difference unfilter on `stream` in ROM.
+    fn run_unfilter(service: u16, stream: &[u8], destination: u32) -> MemoryMap {
+        let mut rom = program(&[0xDF00 | service]);
+        rom.resize(0x20, 0);
+        rom.extend(stream);
+        let mut memory = MemoryMap::new();
+        memory.load_cartridge(&rom);
+        let mut cpu = ThumbCpu::new(ROM_BASE);
+        cpu.registers[0] = ROM_BASE + 0x20;
+        cpu.registers[1] = destination;
+        cpu.step(&mut memory).unwrap();
+        memory
+    }
+
+    /// 8-bit differences: type 8, unit size 1, 5 bytes, then one byte past the end.
+    const DIFF8_SAMPLE: [u8; 10] = [0x81, 0x05, 0x00, 0x00, 10, 1, 0xFE, 0xF8, 5, 2];
+
+    #[test]
+    fn diff8_wram_service_sums_byte_differences() {
+        let memory = run_unfilter(0x16, &DIFF8_SAMPLE, 0x0200_0001);
+        let decoded: Vec<u8> = (0..7).map(|i| memory.read_u8(0x0200_0000 + i)).collect();
+        assert_eq!(decoded, [0, 10, 11, 9, 1, 6, 0]);
+
+        // Byte stores to VRAM fill both halves of a halfword, so the last byte of each wins.
+        let memory = run_unfilter(0x16, &DIFF8_SAMPLE, 0x0600_0000);
+        assert_eq!(memory.read_u32(0x0600_0000), 0x0101_0B0B);
+    }
+
+    #[test]
+    fn diff8_vram_service_writes_whole_halfwords() {
+        let memory = run_unfilter(0x17, &DIFF8_SAMPLE, 0x0600_0000);
+        assert_eq!(memory.read_u32(0x0600_0000), 0x0109_0B0A);
+        // An odd size is completed with the next decoded byte.
+        assert_eq!(memory.read_u32(0x0600_0004), 0x0000_0806);
+    }
+
+    #[test]
+    fn diff16_service_sums_halfword_differences() {
+        let stream = [
+            0x82, 0x06, 0x00, 0x00, // type 8, unit size 2, 6 bytes
+            0x00, 0x10, 0xFF, 0x00, 0x02, 0xF0, // 0x1000, +0x00FF, +0xF002
+        ];
+        for destination in [0x0200_0000, 0x0600_0000] {
+            let memory = run_unfilter(0x18, &stream, destination);
+            assert_eq!(memory.read_u32(destination), 0x10FF_1000);
+            assert_eq!(memory.read_u32(destination + 4), 0x0000_0101);
+        }
+    }
+
+    #[test]
+    fn unfilters_ignore_the_header_type_and_unit_size_like_the_hardware_bios() {
+        let mut stream = DIFF8_SAMPLE;
+        stream[0] = 0x00;
+        let memory = run_unfilter(0x16, &stream, 0x0200_0000);
+        assert_eq!(memory.read_u32(0x0200_0000), 0x0109_0B0A);
+    }
+
+    #[test]
+    fn unfilters_stop_at_the_largest_size_even_past_the_end_of_the_rom() {
+        for service in 0x16..=0x18 {
+            run_unfilter(service, &[0x81, 0xFF, 0xFF, 0xFF], 0x0600_0000);
+        }
+    }
+
     #[test]
     fn thumb_vblank_intrwait_runs_the_game_irq_handler_and_returns_after_vblank() {
         let mut rom = program(&[0xDF05, 0x2001]); // VBlankIntrWait; MOVS r0, #1
@@ -866,9 +1277,29 @@ mod tests {
     }
 
     #[test]
+    fn get_bios_checksum_returns_the_game_boy_advance_value() {
+        let [r0, ..] = call_math_service(0x0D, 0, 0).unwrap();
+        assert_eq!(r0, 0xBAAE_187F);
+    }
+
+    #[test]
+    fn sound_bias_sets_the_level_and_keeps_the_upper_bits() {
+        let mut memory = MemoryMap::new();
+        memory.load_cartridge(&program(&[0xDF19, 0xDF19, 0xDF19]));
+        memory.write_u16(SOUNDBIAS_ADDR, 0xC17E); // 6-bit amplitude resolution, odd level
+        let mut cpu = ThumbCpu::new(ROM_BASE);
+
+        for (level, expected) in [(1, 0xC200), (0, 0xC000), (0x8000_0000, 0xC200)] {
+            cpu.registers[0] = level;
+            cpu.step(&mut memory).unwrap();
+            assert_eq!(memory.read_u16(SOUNDBIAS_ADDR), expected);
+        }
+    }
+
+    #[test]
     fn unsupported_thumb_swi_is_reported_explicitly() {
         let mut memory = MemoryMap::new();
-        memory.load_cartridge(&program(&[0xDF10])); // BitUnPack
+        memory.load_cartridge(&program(&[0xDF26])); // HardReset
         let mut cpu = ThumbCpu::new(ROM_BASE);
 
         assert_eq!(
@@ -876,7 +1307,7 @@ mod tests {
             Err(CpuError::UnsupportedBiosCall {
                 address: ROM_BASE,
                 state: ExecutionState::Thumb,
-                service: 0x10,
+                service: 0x26,
             })
         );
         assert_eq!(cpu.registers[15], ROM_BASE);
@@ -944,19 +1375,22 @@ mod tests {
     }
 
     #[test]
-    fn register_ram_reset_rejects_unmodeled_flag_groups_without_clearing() {
+    fn register_ram_reset_ignores_undocumented_flags() {
         let mut memory = MemoryMap::new();
-        memory.load_cartridge(&program(&[0xDF01]));
+        memory.load_cartridge(&program(&[0xDF01, 0xDF01]));
         memory.ewram.fill(0xA5);
+        memory.palette.fill(0x11);
         let mut cpu = ThumbCpu::new(ROM_BASE);
-        cpu.registers[0] = (1 << 0) | (1 << 8);
 
-        assert!(matches!(
-            cpu.step(&mut memory),
-            Err(CpuError::UnsupportedBiosCall { service: 1, .. })
-        ));
+        cpu.registers[0] = 0xFFFF_FF00;
+        cpu.step(&mut memory).unwrap();
         assert!(memory.ewram.iter().all(|byte| *byte == 0xA5));
-        assert_eq!(cpu.registers[15], ROM_BASE);
+
+        cpu.registers[0] = 0xFFFF_FF00 | 1;
+        cpu.step(&mut memory).unwrap();
+        assert!(memory.ewram.iter().all(|byte| *byte == 0));
+        assert!(memory.palette.iter().all(|byte| *byte == 0x11));
+        assert_eq!(cpu.registers[15], ROM_BASE + 4);
     }
 
     #[test]

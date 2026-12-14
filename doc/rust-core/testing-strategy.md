@@ -33,7 +33,7 @@ The counts are a ratchet. A suite fails when its count drops below its `baseline
 
 | Suite | Baseline | Total | Notes |
 | --- | ---: | ---: | --- |
-| Memory | 1344 | 1552 | |
+| Memory | 1374 | 1552 | |
 | I/O read | 52 | 130 | |
 | Timing | 310 | 2020 | Needs wait states (TIME-02) and the prefetch buffer (TIME-03). |
 | Timer count-up | 353 | 936 | |
@@ -41,7 +41,7 @@ The counts are a ratchet. A suite fails when its count drops below its `baseline
 | Shifter | 140 | 140 | |
 | Carry | 93 | 93 | |
 | Multiply long | 52 | 72 | |
-| BIOS math | 0 | 615 | Stops at `Div` by zero (`unsupported BIOS SWI 0x06`), a decision BIOS-02 records. Total counted from the source. |
+| BIOS math | 384 | 615 | Every remaining failure is in `ArcTan2`. |
 | DMA | 1092 | 1244 | |
 | SIO register R/W | 65 | 90 | |
 | SIO timing | 0 | 4 | Serial hardware is not implemented (LINK-01). |
