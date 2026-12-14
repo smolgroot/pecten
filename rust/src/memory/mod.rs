@@ -161,12 +161,12 @@ use dma::DmaChannel;
 use timers::Timer;
 
 // The BIOS image and ROM are not state; held keys stay live; the volatile-read flag only
-// feeds the idle-loop detector. The debug log is a host-owned test device. The fetch address is set again by the next instruction, and
-// the BIOS latch is left out so states from before it was modeled still load.
+// feeds the idle-loop detector. The debug log is a host-owned test device. The fetch address
+// is set again by the next instruction.
 impl_state!(MemoryMap {
     backup, apu, ewram, iwram, vram, oam, palette, io, video_cycles, vblanks_started, timers,
-    dma, affine_reference_writes,
-} skip { bios, cartridge, pressed_keys, volatile_read, fetch, bios_latch, debug_log });
+    dma, affine_reference_writes, bios_latch,
+} skip { bios, cartridge, pressed_keys, volatile_read, fetch, debug_log });
 
 #[derive(Debug, Clone)]
 pub struct MemoryMap {

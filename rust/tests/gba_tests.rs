@@ -172,6 +172,42 @@ fn save_state_restored_in_a_new_core_replays_identically() {
     assert_eq!(restored.cpu.registers, original.cpu.registers);
 }
 
+/// The BIOS is read-protected: cartridge code reads the last opcode the BIOS fetched, which
+/// depends on what ran before the state was saved.
+#[test]
+fn save_state_restored_in_a_new_core_replays_protected_bios_reads() {
+    let mut rom = include_bytes!("fixtures/gba-tests/arm.gba")[..0xC0].to_vec();
+    for opcode in [
+        0xE3A0_0001u32, // MOV r0, #1
+        0xE3A0_1001,    // MOV r1, #1
+        0xEF06_0000,    // SWI 0x06                    (Div, changes the latch)
+        0xE3A0_2000,    // MOV r2, #0
+        0xE3A0_3405,    // MOV r3, #0x05000000
+        0xE592_1000,    // loop: LDR r1, [r2]          (protected BIOS read)
+        0xE1C3_10B0,    // STRH r1, [r3]               (show it as the backdrop color)
+        0xEAFF_FFFC,    // B loop
+    ] {
+        rom.extend(opcode.to_le_bytes());
+    }
+    let mut original = GbaCore::new();
+    original.load_rom(&rom).unwrap();
+    record(&mut original, 2);
+    let state = original.save_state();
+    let expected = record(&mut original, 3);
+    assert_eq!(original.cpu.registers[1], 0xE3A0_2004);
+
+    // No frame runs before the load, so this core has not called the BIOS itself.
+    let mut restored = GbaCore::new();
+    restored.load_rom(&rom).unwrap();
+    restored.load_state(&state).unwrap();
+
+    assert!(
+        record(&mut restored, 3) == expected,
+        "frames or audio differ after the restore"
+    );
+    assert_eq!(restored.cpu.registers, original.cpu.registers);
+}
+
 #[test]
 fn save_state_errors_leave_the_running_core_unchanged() {
     let arm = include_bytes!("fixtures/gba-tests/arm.gba");
@@ -194,6 +230,16 @@ fn save_state_errors_leave_the_running_core_unchanged() {
         Err(StateError::Truncated)
     );
     assert_eq!(core.load_state(b"not a state"), Err(StateError::NotAState));
+    // Version 1 states have no BIOS latch.
+    let mut previous = state.clone();
+    previous[8..12].copy_from_slice(&1u32.to_le_bytes());
+    assert_eq!(
+        core.load_state(&previous),
+        Err(StateError::UnsupportedVersion {
+            found: 1,
+            supported: 2
+        })
+    );
     let mut future = state.clone();
     future[8..12].copy_from_slice(&99u32.to_le_bytes());
     assert!(matches!(
