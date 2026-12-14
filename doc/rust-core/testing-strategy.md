@@ -13,6 +13,8 @@ The Rust core follows a small, explicit testing strategy tuned for emulator work
 
 Unit tests live next to the code in `rust/src`. They cover the memory map, I/O devices (display status, interrupts, timers, keypad, DMA), CPU instructions and ARM7TDMI edge cases, IRQ entry and return through the [HLE BIOS](./bios.md), BIOS services, cartridge header validation and backup memory, the renderers ([GPU Core](./gpu-core.md#test-coverage)), the APU, and save-state round trips.
 
+`rust/tests/clock_chip.rs` drives the [cartridge clock](./memory-map.md#cartridge-clock) through cartridge memory, as a game does: the port by every access path, the serial protocol, dates at month ends, leap days, and midnight, and a small program that replays from states taken during a transfer.
+
 Two generated fixtures in `rust/src/lib.rs` exercise the boot path. `generated_arm_mode3_startup_fixture` branches past the header, writes a red Mode 3 pixel, and enables BG2. The halt fixture checks that `SWI Halt` wakes on the exact VBlank request.
 
 ## External test ROMs
@@ -51,7 +53,7 @@ Reasons for individual failures have not been triaged; a suite that fails here i
 
 ## Robustness
 
-The release build aborts on panic, which kills the WASM instance, so hostile input must only ever produce errors. `rust/tests/robustness.rs` drives the core with seeded pseudo-random input: random code behind a valid header, random I/O and memory writes, and truncated or corrupted save states. Any panic fails the test with its seed. For a deeper search, scale the case counts and enable overflow checks:
+The release build aborts on panic, which kills the WASM instance, so hostile input must only ever produce errors. `rust/tests/robustness.rs` drives the core with seeded pseudo-random input: random code behind a valid header, random I/O, memory, and cartridge clock writes, and truncated or corrupted save states. Any panic fails the test with its seed. For a deeper search, scale the case counts and enable overflow checks:
 
 ```sh
 GBA_FUZZ_SCALE=50 RUSTFLAGS="-C overflow-checks=on" cargo test --release --test robustness

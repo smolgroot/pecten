@@ -110,7 +110,7 @@ fn jsmolka_suites_render_the_passed_screen_in_mode4() {
     );
 }
 
-/// Pausing is not calling `step_frame`: the core has no wall-clock input, so a run that is
+/// Pausing is not calling `step_frame`: the core never reads a wall clock, so a run that is
 /// paused and resumed must match an uninterrupted run exactly, frame for frame.
 #[test]
 fn paused_and_resumed_run_matches_an_uninterrupted_run() {

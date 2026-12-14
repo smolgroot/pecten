@@ -128,6 +128,12 @@ function readSettings(): EmulatorSettings {
   return DEFAULT_SETTINGS
 }
 
+/** The device's local date and time, counted as if it were UTC, for `set_local_time`. */
+function localTimeSeconds() {
+  const now = new Date()
+  return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds()) / 1000
+}
+
 function formatSavedDate(timestamp: number) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(timestamp)
 }
@@ -275,6 +281,7 @@ function App() {
           saveStatus += `, could not resume: ${describeError(error).message}`
         }
       }
+      emulator.set_local_time(localTimeSeconds())
       pixels = emulator.step_frame()
     } catch (error) {
       emulator.free()
@@ -844,6 +851,8 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
         nextFrameAt ??= timestamp
         let pixels: Uint8ClampedArray | null = null
         try {
+          // Set from the device every time, so pauses and the game speed cannot move the clock.
+          game.emulator.set_local_time(localTimeSeconds())
           // Each frame advances the deadline by exactly one (speed-scaled) GBA frame, so the
           // average rate is 59.73 fps times the speed; fast mode runs several frames per refresh.
           for (let frames = 0; frames < MAX_FRAMES_PER_CALLBACK && timestamp >= nextFrameAt - FRAME_PACING_TOLERANCE_MS; frames += 1) {

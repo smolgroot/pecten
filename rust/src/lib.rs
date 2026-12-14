@@ -4,6 +4,7 @@ mod bios;
 mod boot_intro;
 mod boot_logo;
 mod cartridge;
+mod clock_chip;
 mod cpu;
 mod gpu;
 mod memory;
@@ -112,6 +113,13 @@ impl GbaCore {
 
     pub fn set_pressed_keys(&mut self, pressed: u16) {
         self.memory.set_pressed_keys(pressed);
+    }
+
+    /// Sets the time the cartridge clock shows: the player's local date and time as seconds
+    /// since 1970-01-01 00:00:00 in that same local time. It stands still until the next call,
+    /// because the core never reads a system clock.
+    pub fn set_local_time(&mut self, seconds: i64) {
+        self.memory.clock.set_local_time(seconds);
     }
 
     /// Turns the mGBA debug-log registers on, for test harnesses and debuggers (off by
@@ -822,6 +830,11 @@ impl WasmEmulator {
     /// Right, Left, Up, Down, R, L.
     pub fn set_pressed_keys(&mut self, pressed: u16) {
         self.core.set_pressed_keys(pressed);
+    }
+
+    /// Sets the time the cartridge clock shows, in whole seconds; see `GbaCore::set_local_time`.
+    pub fn set_local_time(&mut self, seconds: f64) {
+        self.core.set_local_time(seconds as i64);
     }
 
     /// Reads `len` bytes of EWRAM or IWRAM at `addr`, for a debugger.
