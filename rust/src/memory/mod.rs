@@ -167,15 +167,15 @@ use timers::Timer;
 // feeds the idle-loop detector. The debug log is a host-owned test device. The fetch address
 // is set again by the next instruction.
 impl_state!(MemoryMap {
-    backup, clock, apu, ewram, iwram, vram, oam, palette, io, video_cycles, vblanks_started, timers,
-    dma, affine_reference_writes, bios_latch,
+    backup, clock_chip, apu, ewram, iwram, vram, oam, palette, io, video_cycles, vblanks_started,
+    timers, dma, affine_reference_writes, bios_latch,
 } skip { bios, cartridge, pressed_keys, volatile_read, fetch, debug_log });
 
 #[derive(Debug, Clone)]
 pub struct MemoryMap {
     pub bios: Vec<u8>,
     pub backup: Backup,
-    pub clock: ClockChip,
+    pub clock_chip: ClockChip,
     pub apu: Apu,
     pub ewram: Vec<u8>,
     pub iwram: Vec<u8>,
@@ -213,7 +213,7 @@ impl MemoryMap {
         let mut memory = Self {
             bios: crate::bios::hle_image(),
             backup: Backup::new(BackupKind::None),
-            clock: ClockChip::default(),
+            clock_chip: ClockChip::default(),
             apu: Apu::new(),
             ewram: vec![0; EWRAM_SIZE],
             iwram: vec![0; IWRAM_SIZE],
@@ -246,7 +246,7 @@ impl MemoryMap {
         self.cartridge.clear();
         self.cartridge.extend_from_slice(data);
         self.backup = Backup::new(BackupKind::detect(data));
-        self.clock.insert(data);
+        self.clock_chip.insert(data);
     }
 
     pub fn advance_video_cycles(&mut self, cycles: u32) {
@@ -684,9 +684,9 @@ impl MemoryMap {
             0x0700_0000..=0x07FF_FFFF => self.oam[(addr as usize - 0x0700_0000) % OAM_SIZE],
             0x0800_0000..=0x09FF_FFFF | 0x0A00_0000..=0x0BFF_FFFF | 0x0C00_0000..=0x0DFF_FFFF => {
                 let offset = (addr as usize) & ROM_WINDOW_MASK;
-                if self.clock.answers_read(offset) {
+                if self.clock_chip.answers_read(offset) {
                     self.volatile_read.set(true);
-                    return self.clock.read(offset);
+                    return self.clock_chip.read(offset);
                 }
                 self.cartridge.get(offset).copied().unwrap_or(0xFF)
             }
@@ -774,7 +774,8 @@ impl MemoryMap {
             0x07 => Some((&self.oam, offset % OAM_SIZE)),
             0x08..=0x0C if cartridge => {
                 let index = offset & ROM_WINDOW_MASK;
-                let rom = index + width <= self.cartridge.len() && !self.clock.answers_read(index);
+                let rom = index + width <= self.cartridge.len()
+                    && !self.clock_chip.answers_read(index);
                 rom.then_some((&self.cartridge[..], index))
             }
             _ => None,
@@ -838,7 +839,7 @@ impl MemoryMap {
         let aligned_addr = addr & !1;
         // The cartridge port has a 16-bit bus. Byte stores do not reach it.
         if (ROM_START..BACKUP_START).contains(&addr) {
-            return self.clock.write(aligned_addr as usize & ROM_WINDOW_MASK, value);
+            return self.clock_chip.write(aligned_addr as usize & ROM_WINDOW_MASK, value);
         }
         self.store_u8(aligned_addr, (value & 0xFF) as u8);
         self.store_u8(aligned_addr.wrapping_add(1), (value >> 8) as u8);
