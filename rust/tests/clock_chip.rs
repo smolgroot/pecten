@@ -3,19 +3,19 @@
 //! Expected values come from the Seiko S-3511A data sheet and GBATEK; see "Cartridge clock"
 //! in `doc/rust-core/memory-map.md`.
 
-use pecten::{DMA0_ADDR, GbaCore};
+mod clock_port;
+mod common;
 
-const DATA: u32 = 0x0800_00C4;
-const DIRECTION: u32 = 0x0800_00C6;
-const CONTROL: u32 = 0x0800_00C8;
+use clock_port::{CONTROL, CS, DATA, DIRECTION, SCK, SIO, begin, send_bit};
+use common::arm_rom;
+use pecten::{DMA0_ADDR, GbaCore};
 
 /// What the ROM itself holds at the port addresses, to tell it apart from the registers.
 const ROM_AT_PORT: [u8; 8] = [0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8];
 
 /// A valid header, `ROM_AT_PORT` at the port, an ARM program at 0xD0, and an SDK library string.
 fn rom_running(program: &[u32], library: &[u8]) -> Vec<u8> {
-    let mut rom = include_bytes!("fixtures/gba-tests/arm.gba")[..0xC0].to_vec();
-    rom.extend_from_slice(&0xEA00_0002u32.to_le_bytes()); // B 0xD0
+    let mut rom = arm_rom(&[0xEA00_0002]); // B 0xD0
     rom.extend_from_slice(&ROM_AT_PORT);
     rom.resize(0xD0, 0);
     rom.extend(program.iter().flat_map(|opcode| opcode.to_le_bytes()));
@@ -126,11 +126,6 @@ fn cartridges_without_the_clock_library_have_no_port() {
     assert_eq!(core.memory.cartridge, image);
 }
 
-// Lines of the data register.
-const SCK: u16 = 1;
-const SIO: u16 = 2;
-const CS: u16 = 4;
-
 // Command bytes as the data sheet writes them, most significant bit first: 0110, three
 // command bits, and 1 to read.
 const RESET: u8 = 0x60;
@@ -142,23 +137,6 @@ const WRITE_TIME: u8 = 0x66;
 const READ_TIME: u8 = 0x67;
 
 const STATUS_24_HOUR: u8 = 0x40;
-
-/// Selects the chip and sends a command, most significant bit first.
-fn begin(core: &mut GbaCore, command: u8) {
-    core.memory.write_u16(CONTROL, 1);
-    core.memory.write_u16(DATA, SCK);
-    core.memory.write_u16(DIRECTION, SCK | SIO | CS);
-    core.memory.write_u16(DATA, SCK | CS);
-    for bit in (0..8).rev() {
-        send_bit(core, command >> bit & 1);
-    }
-}
-
-fn send_bit(core: &mut GbaCore, bit: u8) {
-    let sio = u16::from(bit) * SIO;
-    core.memory.write_u16(DATA, CS | sio);
-    core.memory.write_u16(DATA, CS | sio | SCK);
-}
 
 /// Parameter bytes travel least significant bit first.
 fn send_byte(core: &mut GbaCore, byte: u8) {

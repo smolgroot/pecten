@@ -8,10 +8,15 @@
 //! The default case counts keep `cargo test` fast. For a deeper search, multiply them:
 //! `GBA_FUZZ_SCALE=50 RUSTFLAGS="-C overflow-checks=on" cargo test --release --test robustness`.
 
+mod clock_port;
+mod common;
+
+use common::arm_rom;
 use pecten::GbaCore;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-const HEADER_END: usize = 0xC0;
+/// `B .`, so frames advance while devices run on the written state.
+const ENDLESS_LOOP: u32 = 0xEAFF_FFFE;
 const FRAMES_PER_CASE: usize = 2;
 
 /// xorshift64*: small, deterministic, and good enough to spread bits across opcodes.
@@ -38,10 +43,9 @@ impl Rng {
     }
 }
 
-/// The valid header of a vendored MIT test ROM, followed by `body_size` random bytes. The
-/// header's entry branch jumps to 0xC0, so execution starts in the random code.
+/// A valid header followed by `body_size` random bytes, where execution starts.
 fn random_cartridge(rng: &mut Rng, body_size: usize) -> Vec<u8> {
-    let mut rom = include_bytes!("fixtures/gba-tests/arm.gba")[..HEADER_END].to_vec();
+    let mut rom = arm_rom(&[]);
     rom.extend((0..body_size).map(|_| rng.next_u64() as u8));
     rom
 }
@@ -82,10 +86,7 @@ fn random_cartridge_code_never_panics() {
 fn random_io_and_memory_writes_never_panic() {
     assert_no_panics(24, |rng| {
         let mut core = GbaCore::new();
-        // An ARM `B .` loop, so frames advance while devices run on the written state.
-        let mut rom = random_cartridge(rng, 0);
-        rom.extend_from_slice(&0xEAFF_FFFEu32.to_le_bytes());
-        core.load_rom(&rom).unwrap();
+        core.load_rom(&arm_rom(&[ENDLESS_LOOP])).unwrap();
         for _ in 0..4096 {
             // Mostly I/O registers, where device side effects live; the rest anywhere.
             let address = if rng.below(4) != 0 {
@@ -140,10 +141,8 @@ fn corrupted_save_states_are_rejected_without_panicking() {
     });
 }
 
-/// An ARM `B .` loop on a cartridge with a clock chip.
-fn clock_cartridge(rng: &mut Rng) -> Vec<u8> {
-    let mut rom = random_cartridge(rng, 0);
-    rom.extend_from_slice(&0xEAFF_FFFEu32.to_le_bytes());
+fn clock_cartridge() -> Vec<u8> {
+    let mut rom = arm_rom(&[ENDLESS_LOOP]);
     rom.extend_from_slice(b"SIIRTC_V001");
     rom
 }
@@ -155,23 +154,13 @@ fn poke_clock_port(core: &mut GbaCore, rng: &mut Rng, accesses: usize) {
         let address = 0x0800_00C0 + rng.below(12) as u32;
         match rng.below(64) {
             0 => core.set_local_time(rng.next_u64() as i64 >> rng.below(64)),
-            5 => core.load_clock_offset(rng.next_u64() as i64 >> rng.below(64)),
-            1 => core.memory.write_u32(address, rng.next_u32()),
-            2 => core.memory.write_u8(address, rng.next_u32() as u8),
-            3 => core.memory.write_u16(address, rng.next_u32() as u16),
+            1 => core.load_clock_offset(rng.next_u64() as i64 >> rng.below(64)),
+            2 => core.memory.write_u32(address, rng.next_u32()),
+            3 => core.memory.write_u8(address, rng.next_u32() as u8),
+            4 => core.memory.write_u16(address, rng.next_u32() as u16),
             // A read or write command with the right fixed code, then random parameter bits.
-            4 => {
-                core.memory.write_u16(0x0800_00C6, 7);
-                core.memory.write_u16(0x0800_00C4, 1);
-                core.memory.write_u16(0x0800_00C4, 5);
-                let command = 0x06 | rng.next_u32() << 4;
-                for bit in 0..8 {
-                    let sio = (command >> bit & 1) as u16 * 2;
-                    core.memory.write_u16(0x0800_00C4, 4 | sio);
-                    core.memory.write_u16(0x0800_00C4, 5 | sio);
-                }
-            }
-            _ => core.memory.write_u16(0x0800_00C4, 4 | rng.below(4) as u16),
+            5 => clock_port::begin(core, 0x60 | rng.below(16) as u8),
+            _ => core.memory.write_u16(clock_port::DATA, clock_port::CS | rng.below(4) as u16),
         }
         let _ = core.memory.read_u32(address);
     }
@@ -181,7 +170,7 @@ fn poke_clock_port(core: &mut GbaCore, rng: &mut Rng, accesses: usize) {
 fn random_clock_port_writes_never_panic() {
     assert_no_panics(64, |rng| {
         let mut core = GbaCore::new();
-        core.load_rom(&clock_cartridge(rng)).unwrap();
+        core.load_rom(&clock_cartridge()).unwrap();
         poke_clock_port(&mut core, rng, 4096);
         run_frames(&mut core, rng);
     });
@@ -190,7 +179,7 @@ fn random_clock_port_writes_never_panic() {
 /// The clock is a few bytes of a large state, so this finds them and corrupts only those.
 #[test]
 fn corrupted_clock_states_never_panic() {
-    let rom = clock_cartridge(&mut Rng::new(0));
+    let rom = clock_cartridge();
     let state_after = |accesses| {
         let mut core = GbaCore::new();
         core.load_rom(&rom).unwrap();
