@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent } from 'react'
-import { ArrowDownToLine, ArrowLeft, Blend, BookOpen, ChevronRight, Clock, CodeXml, Download, Feather, Gamepad2, Grid3x3, HardDrive, House, Info, Menu, Palette, Pause, Play, Rabbit, Rocket, Save, Search, Settings, Square, Star, Upload, Trash2, Turtle, VibrateOff, Volume2, VolumeX, X, Zap, type LucideProps } from 'lucide-react'
+import { ArrowDownToLine, ArrowLeft, Blend, BookOpen, ChevronRight, Clock, CodeXml, Download, Feather, Gamepad2, Grid3x3, HardDrive, House, Info, Maximize, Menu, Minimize, Palette, Pause, Play, Rabbit, Rocket, Save, Search, Settings, Square, Star, Upload, Trash2, Turtle, VibrateOff, Volume2, VolumeX, X, Zap, type LucideProps } from 'lucide-react'
 import { Link, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { loadPecten, type PectenEmulator } from './wasmBridge'
 import { deleteSavedGame, getSavedGames, saveGame, setSavedGameFavorite, updateSavedGameScreenshot, type SavedGame } from './savedGames'
@@ -9,6 +9,7 @@ import { deleteSuspendState, hashRom, loadBackup, loadStates, loadSuspendState, 
 import { LaunchCancelledError, loadStoredSave, SaveSession, type SaveProblem, type SaveProblemAnswer } from './storedSave'
 import { LaunchSaveDialog, ReplaceSaveDialog } from './StoredSaveDialogs'
 import { useLeaveGuard } from './leaveGuard'
+import { canUseFullscreen, exitFullscreen, toggleFullscreen, useFullscreen, usePhoneLayout, usePointerIdle } from './fullscreen'
 import { attachKeyboard } from './keypad'
 import { attachGamepads } from './gamepad'
 import { DEFAULT_INPUT_BINDINGS, keyLabel, maskForInput, readInputBindings, type GbaButton, type InputBindings, type KeyboardBindings } from './inputBindings'
@@ -243,6 +244,11 @@ function App() {
   const [launchQuestion, setLaunchQuestion] = useState<LaunchQuestion | null>(null)
   const launchAnswerRef = useRef<((answer: SaveProblemAnswer) => void) | null>(null)
   const [settings, setSettings] = useState<EmulatorSettings>(readSettings)
+
+  // Fullscreen is for playing only.
+  useEffect(() => {
+    if (pathname !== '/play') exitFullscreen()
+  }, [pathname])
 
   function updateSettings(nextSettings: EmulatorSettings) {
     setSettings(nextSettings)
@@ -762,6 +768,28 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [game, togglePause])
 
+  const fullscreen = useFullscreen()
+  const phoneLayout = usePhoneLayout()
+  // The phone layouts with touch controls already fill the screen; every other layout switches to this one.
+  const fullscreenStage = fullscreen && !(settings.touchControls && phoneLayout)
+  const actionsIdle = usePointerIdle(fullscreenStage && !paused)
+  const switchFullscreen = useCallback(() => {
+    toggleFullscreen().catch((error: unknown) => showToast(`Could not switch fullscreen: ${describeError(error).message}`, 'error'))
+  }, [showToast])
+
+  useEffect(() => {
+    if (!game || showSettings || !canUseFullscreen()) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== 'KeyF' || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return
+      // F could be bound to a GBA button before it became a shortcut; the binding wins.
+      if (maskForInput(settings.controls.keyboard, event.code) !== 0) return
+      switchFullscreen()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [game, showSettings, settings.controls.keyboard, switchFullscreen])
+
   // Counts time the game is actually running: not while paused, hidden, or stopped by an error.
   useEffect(() => {
     if (!game) return
@@ -1010,8 +1038,8 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
   </>
 
   return (
-    <section className={showActions ? 'emulator-page actions-open' : 'emulator-page'}>
-      <div className="emulator-heading"><div className="emulator-title"><h1 title={game.name}>{game.name}</h1></div><div className="emulator-heading-actions" onClick={() => setShowActions(false)}><button className="secondary-button" onClick={requestLeave} aria-label="Home" title="Home"><House size={17} /> Home</button><button className="secondary-button" onClick={togglePause} disabled={Boolean(runtimeError)} aria-pressed={paused}>{paused ? <Play size={17} /> : <Pause size={17} />} {paused ? 'Resume' : 'Pause'}</button><button className="secondary-button" onClick={() => onSettingsChange({ ...settings, touchControls: !settings.touchControls })} aria-pressed={settings.touchControls} aria-label="Touch controls" title="Touch controls"><Gamepad2 size={17} /> Touch</button><button className="secondary-button mobile-only" onClick={() => setShowDetails(true)} aria-label="Details" title="Details"><Info size={17} /> Details</button><button className="secondary-button" onClick={openSaves}><Save size={17} /> Saves</button><button className="secondary-button" onClick={() => setShowSettings(true)}><Settings size={17} /> Settings</button></div></div>
+    <section className={`emulator-page${showActions ? ' actions-open' : ''}${fullscreenStage ? ' fullscreen-stage' : ''}${actionsIdle ? ' actions-idle' : ''}`}>
+      <div className="emulator-heading"><div className="emulator-title"><h1 title={game.name}>{game.name}</h1></div><div className="emulator-heading-actions" onClick={() => setShowActions(false)}><button className="secondary-button" onClick={requestLeave} aria-label="Home" title="Home"><House size={17} /> Home</button><button className="secondary-button" onClick={togglePause} disabled={Boolean(runtimeError)} aria-pressed={paused}>{paused ? <Play size={17} /> : <Pause size={17} />} {paused ? 'Resume' : 'Pause'}</button><button className="secondary-button" onClick={() => onSettingsChange({ ...settings, touchControls: !settings.touchControls })} aria-pressed={settings.touchControls} aria-label="Touch controls" title="Touch controls"><Gamepad2 size={17} /> Touch</button>{canUseFullscreen() && <button className="secondary-button" onClick={(event) => { event.currentTarget.blur(); switchFullscreen() }} aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'} title={fullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'}>{fullscreen ? <Minimize size={17} /> : <Maximize size={17} />} {fullscreen ? 'Exit' : 'Fullscreen'}</button>}<button className="secondary-button mobile-only" onClick={() => setShowDetails(true)} aria-label="Details" title="Details"><Info size={17} /> Details</button><button className="secondary-button" onClick={openSaves}><Save size={17} /> Saves</button><button className="secondary-button" onClick={() => setShowSettings(true)}><Settings size={17} /> Settings</button></div></div>
       {saveProtected && <button type="button" className="save-notice" onClick={openSaves}><strong>Progress is not being stored.</strong> <span>The stored save could not be loaded.</span></button>}
       <div className="emulator-layout">
         <div className={`play-surface${settings.touchControls ? ' has-touch-controls' : ''}`}>
