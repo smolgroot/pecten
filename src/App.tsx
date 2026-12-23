@@ -21,6 +21,8 @@ import { isHapticStrength, type HapticStrength } from './haptics'
 import { createScreenRenderer, isScreenShader, usesWebGl, type ScreenRenderer, type ScreenShader } from './screenShaders'
 import { FEATURED_GAMES, boxArtSources, buildShowcase, type ShowcaseItem } from './featuredGames'
 import { CoverFlow } from './CoverFlow'
+import { CartridgeShell } from './CartridgeShell'
+import { HandheldIllustration } from './HandheldIllustration'
 import { addPlayTime, formatPlayTime, getAllPlayTimes, getPlayTime } from './playStats'
 import { arrangeLibrary, type LibraryFilter, type LibrarySort } from './libraryView'
 
@@ -214,13 +216,12 @@ function CartridgeMockup({ name }: { name: string }) {
 
   return (
     <div className="cartridge-mockup" aria-label={`Cartridge: ${name}`}>
-      <div className="cartridge-grip" />
+      <CartridgeShell />
       <div className="cartridge-label">
         {showBoxArt ? (
           <img src={sources[failed]} alt={`${name} box art`} onError={() => setFailed((count) => count + 1)} />
-        ) : <><span>CARTRIDGE</span><strong>{name}</strong><small>GAME BOY ADVANCE</small></>}
+        ) : <><strong>{name}</strong></>}
       </div>
-      <div className="cartridge-contacts" aria-hidden="true"><i /><i /><i /><i /><i /><i /><i /></div>
     </div>
   )
 }
@@ -514,22 +515,7 @@ function HomePage({ savedGames, onLoad, onResume, onQuickStart }: { savedGames: 
             <a href={SOURCE_URL} target="_blank" rel="noreferrer"><CodeXml size={15} /> Source code <ArrowLeft className="link-arrow" size={13} /></a>
           </div>
         </div>
-        <div className="console-stage" aria-label="Pecten console illustration">
-          <div className="console">
-            <div className="console-topline"><span>PECTEN</span><span>ADVANCE</span></div>
-            <div className="console-body">
-              <div className="console-left-controls">
-                <div className="dpad"><span /><i /><b /><em /><strong /></div>
-                <div className="system-buttons"><b>SELECT</b><b>START</b></div>
-              </div>
-              <div className="console-screen-frame"><div className="console-screen"><div className="screen-scanlines" /><img src={`${import.meta.env.BASE_URL}logo.png`} alt="Pecten" /><span>PRESS START</span></div></div>
-              <div className="console-right-controls">
-                <div className="action-buttons"><b>B</b><b>A</b></div>
-                <div className="console-speaker"><i /><i /><i /><i /><i /><i /></div>
-              </div>
-            </div>
-          </div>
-        </div>
+        <div className="console-stage"><HandheldIllustration /></div>
       </section>
       <section className="library-strip quick-start">
         <div className="section-heading"><div><p className="eyebrow">QUICK START</p><h2>Cartridges</h2></div></div>
