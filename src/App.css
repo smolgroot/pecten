@@ -243,6 +243,17 @@ kbd { min-width: 29px; padding: 6px; border: 1px solid #4b4f45; color: #d1d4ca; 
 .sound-controls input[type="range"] { flex: 1; min-width: 0; accent-color: var(--violet); cursor: pointer; }
 .sound-controls input[type="range"]:disabled { opacity: .4; cursor: not-allowed; }
 .sound-controls output { width: 38px; color: #979d91; font: 11px var(--mono); text-align: right; }
+.speed-options.control-devices { grid-template-columns: repeat(2, 1fr); }
+.control-status { display: grid; gap: 8px; color: #979d91; font-size: 11px; line-height: 1.5; }
+.control-status p, .control-hint { margin: 0; overflow-wrap: anywhere; }
+.control-status strong { color: #dde0d7; font-size: 11px; }
+.control-bindings { display: grid; gap: 6px; }
+.control-binding { display: grid; grid-template-columns: 56px 1fr 1fr; align-items: center; gap: 8px; font-size: 12px; }
+.control-slot { min-height: 40px; padding: 4px 8px; border: 1px solid #4a4e43; background: transparent; color: #b9beb1; cursor: pointer; font: 11px var(--mono); }
+.control-slot:hover, .control-slot.active { border-color: var(--violet); color: var(--violet-light); }
+.control-slot.active { background: #bb8df21f; }
+.control-slot:focus-visible { outline: 2px solid var(--violet-light); outline-offset: 2px; }
+.control-hint { min-height: 17px; color: #979d91; font-size: 11px; line-height: 1.5; }
 .setting-row input { width: 18px; height: 18px; accent-color: var(--violet); cursor: pointer; }
 .settings-note { margin: 0; padding-top: 16px; border-top: 1px solid #3b3f36; color: #858b80; font-size: 11px; line-height: 1.65; }
 @keyframes blink { to { visibility: hidden; } }

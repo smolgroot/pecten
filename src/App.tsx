@@ -10,6 +10,9 @@ import { LaunchCancelledError, loadStoredSave, SaveSession, type SaveProblem, ty
 import { LaunchSaveDialog, ReplaceSaveDialog } from './StoredSaveDialogs'
 import { useLeaveGuard } from './leaveGuard'
 import { attachKeyboard } from './keypad'
+import { attachGamepads } from './gamepad'
+import { DEFAULT_INPUT_BINDINGS, keyLabel, maskForInput, readInputBindings, type GbaButton, type InputBindings, type KeyboardBindings } from './inputBindings'
+import { ControlSettings } from './ControlSettings'
 import { TouchControls } from './TouchControls'
 import { InstallPrompt } from './InstallPrompt'
 import { TOUCH_THEMES, isTouchTheme, type TouchTheme } from './touchThemes'
@@ -37,7 +40,6 @@ const FRAME_PACING_TOLERANCE_MS = 2
 const MAX_FRAMES_PER_CALLBACK = 6
 // Named before the rename to Pecten; kept so stored data stays readable.
 const SETTINGS_STORAGE_KEY = 'gba-wasm.settings'
-const KEYBOARD_CONTROLS = [['←↑↓→', 'D-PAD'], ['X', 'A'], ['Z', 'B'], ['A', 'L'], ['S', 'R'], ['ENTER', 'START'], ['SHIFT', 'SELECT'], ['P', 'PAUSE']]
 // The game save and the suspend snapshot are written in the same event when play stops; a game save
 // newer than the snapshot by more than this happened after it, so the snapshot would undo it.
 const SUSPEND_CLOCK_TOLERANCE_MS = 2000
@@ -59,6 +61,8 @@ type EmulatorSettings = {
   haptics: HapticStrength
   /** Presentation effects applied to the game screen. */
   shader: ScreenShader
+  /** Keys and controller buttons for each GBA button. */
+  controls: InputBindings
 }
 
 function isGameSpeed(value: unknown): value is GameSpeed {
@@ -66,7 +70,7 @@ function isGameSpeed(value: unknown): value is GameSpeed {
 }
 
 // Touch controls default to on for phones and tablets, where there is usually no keyboard.
-const DEFAULT_SETTINGS: EmulatorSettings = { skipStartupSplash: false, sound: true, volume: 0.8, speed: 'normal', touchControls: typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches, touchTheme: 'gba-wasm', haptics: 'light', shader: 'off' }
+const DEFAULT_SETTINGS: EmulatorSettings = { skipStartupSplash: false, sound: true, volume: 0.8, speed: 'normal', touchControls: typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches, touchTheme: 'gba-wasm', haptics: 'light', shader: 'off', controls: DEFAULT_INPUT_BINDINGS }
 
 /** A running figure in the lucide icon style (lucide has no running-person icon). */
 function RunnerIcon({ size = 24, ...props }: LucideProps) {
@@ -123,12 +127,27 @@ function readSettings(): EmulatorSettings {
         touchTheme: isTouchTheme(values.touchTheme) ? values.touchTheme : DEFAULT_SETTINGS.touchTheme,
         haptics: readHapticStrength(values.haptics),
         shader: isScreenShader(values.shader) ? values.shader : DEFAULT_SETTINGS.shader,
+        controls: readInputBindings(values.controls),
       }
     }
   } catch {
     // Use defaults when storage is unavailable or malformed.
   }
   return DEFAULT_SETTINGS
+}
+
+/** The keyboard reminder on the play page: each GBA button with its first key. */
+function keyboardControls(bindings: KeyboardBindings): [string, string][] {
+  const key = (button: GbaButton) => {
+    const code = bindings[button][0] ?? bindings[button][1]
+    return code === null ? '—' : keyLabel(code).toUpperCase()
+  }
+  const directions = (['LEFT', 'UP', 'DOWN', 'RIGHT'] as const).map(key)
+  return [
+    [directions.join(directions.every((label) => label.length === 1) ? '' : ' '), 'D-PAD'],
+    ...(['A', 'B', 'L', 'R', 'START', 'SELECT'] as const).map((button): [string, string] => [key(button), button]),
+    ['P', 'PAUSE'],
+  ]
 }
 
 function formatSavedDate(timestamp: number) {
@@ -671,10 +690,16 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
   }
   const [showDetails, setShowDetails] = useState(false)
 
-  function togglePause() {
+  // Set while the game is paused because its controller disconnected.
+  const [controllerLost, setControllerLost] = useState(false)
+  const controllerLostRef = useRef(false)
+
+  const togglePause = useCallback(() => {
     pausedRef.current = !pausedRef.current
     setPaused(pausedRef.current)
-  }
+    controllerLostRef.current = false
+    setControllerLost(false)
+  }, [])
 
   // Back (button or mobile gesture) and Home pause the game and ask before leaving it.
   const leaveOpenRef = useRef(false)
@@ -745,12 +770,11 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.code !== 'KeyP' || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return
-      pausedRef.current = !pausedRef.current
-      setPaused(pausedRef.current)
+      togglePause()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [game])
+  }, [game, togglePause])
 
   // Counts time the game is actually running: not while paused, hidden, or stopped by an error.
   useEffect(() => {
@@ -775,7 +799,8 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
   // Keyboard and touch input are tracked separately and combined, so neither releases the other's buttons.
   const keyboardKeysRef = useRef(0)
   const touchKeysRef = useRef(0)
-  const sendKeys = useCallback(() => game?.emulator.set_pressed_keys(keyboardKeysRef.current | touchKeysRef.current), [game])
+  const gamepadKeysRef = useRef(0)
+  const sendKeys = useCallback(() => game?.emulator.set_pressed_keys(keyboardKeysRef.current | touchKeysRef.current | gamepadKeysRef.current), [game])
   const onTouchKeys = useCallback((pressed: number) => {
     touchKeysRef.current = pressed
     sendKeys()
@@ -785,12 +810,59 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
   const [showActions, setShowActions] = useState(false)
 
   useEffect(() => {
-    if (!game) return
-    return attachKeyboard(window, (pressed) => {
+    // Settings needs the keys itself, to remap them.
+    if (!game || showSettings) return
+    return attachKeyboard(window, (code) => maskForInput(settings.controls.keyboard, code), (pressed) => {
       keyboardKeysRef.current = pressed
       sendKeys()
     })
-  }, [game, sendKeys])
+  }, [game, sendKeys, showSettings, settings.controls.keyboard])
+
+  // The touch controls make way for a controller while it is being used.
+  const [controllerInUse, setControllerInUse] = useState(false)
+  const showTouchControls = settings.touchControls && !controllerInUse
+  // Read by the controller polling, so opening Settings does not restart it and miss a disconnect.
+  const gamepadBindingsRef = useRef<InputBindings['gamepad'] | null>(null)
+  useEffect(() => {
+    gamepadBindingsRef.current = showSettings ? null : settings.controls.gamepad
+  }, [showSettings, settings.controls.gamepad])
+
+  useEffect(() => {
+    if (!game) return
+    const detach = attachGamepads(window, {
+      getBindings: () => gamepadBindingsRef.current,
+      onChange: (pressed) => {
+        gamepadKeysRef.current = pressed
+        sendKeys()
+      },
+      onInput: (kind) => {
+        setControllerInUse(true)
+        // Only resumes the pause that a disconnect caused, and not behind the leave question.
+        if (kind !== 'button' || !controllerLostRef.current || leaveOpenRef.current) return false
+        togglePause()
+        return true
+      },
+      onDisconnect: () => {
+        setControllerInUse(false)
+        // "Keep playing" must not resume without the controller either.
+        const wasPaused = leaveOpenRef.current ? pausedBeforeLeaveRef.current : pausedRef.current
+        if (wasPaused || runtimeErrorRef.current) return
+        pausedBeforeLeaveRef.current = true
+        pausedRef.current = true
+        setPaused(true)
+        controllerLostRef.current = true
+        setControllerLost(true)
+      },
+    })
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') setControllerInUse(false)
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    return () => {
+      detach()
+      window.removeEventListener('pointerdown', onPointerDown)
+    }
+  }, [game, sendKeys, togglePause])
 
   useEffect(() => {
     speedRef.current = settings.speed
@@ -948,7 +1020,7 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
     <p>ROM loaded into the WebAssembly runtime.</p>
     <PlayTime name={game.name} />
     <button className="secondary-button wide-button" onClick={() => { setShowDetails(false); onLoad() }}><ArrowDownToLine size={17} /> Replace ROM</button>
-    <div className="keyboard-note"><span>CONTROLS</span><div>{KEYBOARD_CONTROLS.map(([key, button]) => <span className="control" key={button}><kbd>{key}</kbd><small>{button}</small></span>)}</div></div>
+    <div className="keyboard-note"><span>CONTROLS</span><div>{keyboardControls(settings.controls.keyboard).map(([key, button]) => <span className="control" key={button}><kbd>{key}</kbd><small>{button}</small></span>)}</div></div>
   </>
 
   return (
@@ -958,11 +1030,11 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
       <div className="emulator-layout">
         <div className={`play-surface${settings.touchControls ? ' has-touch-controls' : ''}`}>
           <div className="screen-well"><canvas key={usesWebGl(settings.shader) ? 'webgl' : '2d'} ref={canvasRef} width={240} height={160} />
-            {!runtimeError && paused && <button className="emulation-notice paused-notice" onClick={togglePause}><strong>Paused</strong><span>Press P or click to resume.</span></button>}
+            {!runtimeError && paused && <button className="emulation-notice paused-notice" onClick={togglePause}><strong>{controllerLost ? 'Controller disconnected' : 'Paused'}</strong><span>{controllerLost ? 'Reconnect it and press a button, or tap here to resume.' : 'Press P or click to resume.'}</span></button>}
             {runtimeError &&<div className="emulation-notice" role="alert"><strong>Emulation stopped</strong><span>{runtimeError}</span></div>}
             {!runtimeError && noVideoOutput && !hasVideo && <div className="emulation-notice" role="status"><strong>No video output yet</strong><span>This ROM has not reached a display state the current emulator can render. CPU, BIOS, and graphics support are still incomplete.</span></div>}
           </div>
-          {settings.touchControls && <TouchControls theme={settings.touchTheme} haptics={settings.haptics} onChange={onTouchKeys} />}
+          {showTouchControls && <TouchControls theme={settings.touchTheme} haptics={settings.haptics} onChange={onTouchKeys} />}
           {settings.touchControls && <button className="landscape-actions-toggle" onClick={() => setShowActions(!showActions)} aria-expanded={showActions} aria-label={showActions ? 'Hide menu' : 'Show menu'} title={showActions ? 'Hide menu' : 'Show menu'}>{showActions ? <X size={16} /> : <Menu size={16} />}</button>}
         </div>
         <aside className="emulator-aside">{cartridgeDetails}</aside>
@@ -1064,7 +1136,8 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
               <output>{settings.sound ? `${Math.round(settings.volume * 100)}%` : 'Off'}</output>
             </div>
           </div>
-          <label className="setting-row"><span><strong>Touch controls</strong><small>Show on-screen GBA buttons below the game.</small></span><input type="checkbox" checked={settings.touchControls} onChange={(event) => onSettingsChange({ ...settings, touchControls: event.target.checked })} /></label>
+          <ControlSettings bindings={settings.controls} onChange={(controls) => onSettingsChange({ ...settings, controls })} />
+          <label className="setting-row"><span><strong>Touch controls</strong><small>Show on-screen GBA buttons. They hide while you play with a controller.</small></span><input type="checkbox" checked={settings.touchControls} onChange={(event) => onSettingsChange({ ...settings, touchControls: event.target.checked })} /></label>
           <div className="setting-row setting-column">
             <span id="haptics-label"><strong>Haptic feedback</strong><small>Feel a tick when you press an on-screen button. The D-pad never ticks.</small></span>
             <div className="speed-options haptic-options" role="radiogroup" aria-labelledby="haptics-label">

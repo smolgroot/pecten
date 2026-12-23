@@ -2,6 +2,8 @@
 
 ## GBA buttons on the keyboard
 
+These are the defaults; you can [change them](./settings.md#controls).
+
 | GBA button | Key |
 | --- | --- |
 | D-pad | <kbd>←</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>→</kbd> |
@@ -22,6 +24,26 @@ Keys work by **position**, not by the letter printed on them. The table uses the
 | R | <kbd>S</kbd> | <kbd>S</kbd> | <kbd>S</kbd> |
 
 Any number of keys can be held at once. Keys are ignored while <kbd>Ctrl</kbd>, <kbd>Alt</kbd>, or <kbd>⌘</kbd> is held, so browser shortcuts keep working.
+
+## Game controllers
+
+Connect a controller to the device, open a game, and press any button on the controller: browsers hide it from the page until then. The defaults, which you can also [change](./settings.md#controls):
+
+| GBA button | Controller |
+| --- | --- |
+| D-pad | D-pad or left stick |
+| A | Right face button |
+| B | Bottom face button |
+| L | L or ZL (LB or LT, L1 or L2) |
+| R | R or ZR (RB or RT, R1 or R2) |
+| Start | + (Menu, Options) |
+| Select | − (View, Share) |
+
+- Face buttons go by **position**, so A is to the right of B, as on the GBA.
+- Several controllers, the keyboard, and the touch buttons all work at the same time.
+- The [touch controls](./settings.md#touch-controls) hide while you use a controller, and come back when you touch the screen.
+- If the controller you are using disconnects, the game pauses. Reconnect it and press a button, or tap the game, to resume.
+- Only controllers that the browser reports with the standard button layout work. **Settings → Controls → Controller** shows what is detected.
 
 ## Emulator shortcuts
 
@@ -53,6 +75,6 @@ The on-screen buttons map one to one to the GBA buttons. See [Using the touch co
 
 ## Not supported yet
 
-- Changing the key bindings
-- Game controllers (the Gamepad API)
+- Emulator shortcuts on a game controller
+- Changing the emulator shortcuts
 - Link cable and multiplayer

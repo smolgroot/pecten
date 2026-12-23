@@ -19,7 +19,7 @@ Start with the [User Manual](./manual/index.md):
 - Scanline renderer for all display modes, with objects, windows, and blending
 - PSG and DirectSound audio at 32,768 Hz
 - SRAM, Flash, and EEPROM saves; save states; `.sav` import and export
-- Keyboard and multi-touch input, with haptic feedback on phones
+- Keyboard, game controller, and multi-touch input, with haptic feedback on phones
 
 Wait states, the prefetch buffer, serial/link hardware, and several BIOS services are not implemented. Passing the test suites does not mean every game boots. The backlog is tracked in [GitHub issues](https://github.com/smolgroot/pecten/issues).
 

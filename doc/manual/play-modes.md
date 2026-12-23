@@ -8,7 +8,7 @@ The play screen adapts to the device: a computer gets a keyboard layout with a s
 
 - The game is shown large, with the actions above it: **Home**, **Pause**, **Touch**, **Saves**, and **Settings**.
 - The side panel shows the cartridge, a **Replace ROM** button, and a reminder of the keyboard controls.
-- Play with the keyboard; see [Controls and Shortcuts](./controls.md).
+- Play with the keyboard or a game controller; see [Controls and Shortcuts](./controls.md).
 - Touch controls are off by default. Turn them on with **Touch** if you have a touchscreen laptop; they appear below the game.
 
 Keys work anywhere on the page, except while a text field has focus. When the window loses focus, every held key is released, so no button stays stuck.

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { GBA_KEYS, attachKeyboard, dpadMaskForVector, gbaKeyForCode } from './keypad'
+import { DEFAULT_KEYBOARD_BINDINGS, maskForInput } from './inputBindings'
+import { GBA_KEYS, attachKeyboard, dpadMaskForVector } from './keypad'
 
 describe('GBA_KEYS', () => {
   it('matches the KEYINPUT bit order', () => {
@@ -7,18 +8,6 @@ describe('GBA_KEYS', () => {
       ['A', 0], ['B', 1], ['SELECT', 2], ['START', 3], ['RIGHT', 4],
       ['LEFT', 5], ['UP', 6], ['DOWN', 7], ['R', 8], ['L', 9],
     ])
-  })
-})
-
-describe('gbaKeyForCode', () => {
-  it('maps physical key codes and ignores unmapped keys', () => {
-    expect(gbaKeyForCode('KeyX')).toBe(GBA_KEYS.A)
-    expect(gbaKeyForCode('KeyZ')).toBe(GBA_KEYS.B)
-    expect(gbaKeyForCode('Enter')).toBe(GBA_KEYS.START)
-    expect(gbaKeyForCode('ShiftRight')).toBe(GBA_KEYS.SELECT)
-    expect(gbaKeyForCode('KeyA')).toBe(GBA_KEYS.L)
-    expect(gbaKeyForCode('KeyS')).toBe(GBA_KEYS.R)
-    expect(gbaKeyForCode('KeyQ')).toBeUndefined()
   })
 })
 
@@ -31,7 +20,7 @@ describe('attachKeyboard', () => {
 
   function attach() {
     const onChange = vi.fn<(pressed: number) => void>()
-    detach = attachKeyboard(window, onChange)
+    detach = attachKeyboard(window, (code) => maskForInput(DEFAULT_KEYBOARD_BINDINGS, code), onChange)
     const last = () => onChange.mock.lastCall?.[0]
     return { onChange, last }
   }
@@ -102,6 +91,25 @@ describe('attachKeyboard', () => {
     const { last } = attach()
     key('keydown', 'Enter')
     document.dispatchEvent(new Event('visibilitychange'))
+    expect(last()).toBe(0)
+  })
+
+  it('ignores a key still held from before a release until it is let go', () => {
+    const { last } = attach()
+    key('keydown', 'KeyX')
+    window.dispatchEvent(new Event('blur'))
+    key('keydown', 'KeyX', { repeat: true })
+    expect(last()).toBe(0)
+    key('keyup', 'KeyX')
+    key('keydown', 'KeyX')
+    expect(last()).toBe(GBA_KEYS.A)
+  })
+
+  it('releases held keys when detached', () => {
+    const { last } = attach()
+    key('keydown', 'KeyX')
+    detach?.()
+    detach = undefined
     expect(last()).toBe(0)
   })
 
