@@ -50,6 +50,7 @@ Connect a controller to the device, open a game, and press any button on the con
 | Key | Action |
 | --- | --- |
 | <kbd>P</kbd> | Pause or resume |
+| <kbd>F</kbd> | Enter or leave [fullscreen](./play-modes.md#fullscreen) (unless you bound <kbd>F</kbd> to a GBA button) |
 | <kbd>F2</kbd> | Save state to slot 1 |
 | <kbd>F4</kbd> | Load state from slot 1 |
 

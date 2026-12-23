@@ -6,7 +6,7 @@ The play screen adapts to the device: a computer gets a keyboard layout with a s
 
 ![Desktop play screen](./images/play-desktop.webp)
 
-- The game is shown large, with the actions above it: **Home**, **Pause**, **Touch**, **Saves**, and **Settings**.
+- The game is shown large, with the actions above it: **Home**, **Pause**, **Touch**, **Fullscreen**, **Saves**, and **Settings**.
 - The side panel shows the cartridge, a **Replace ROM** button, and a reminder of the keyboard controls.
 - Play with the keyboard or a game controller; see [Controls and Shortcuts](./controls.md).
 - Touch controls are off by default. Turn them on with **Touch** if you have a touchscreen laptop; they appear below the game.
@@ -19,6 +19,16 @@ Keys work anywhere on the page, except while a text field has focus. When the wi
 
 ![Paused game](./images/paused-desktop.webp)
 
+### Fullscreen
+
+**Fullscreen** or <kbd>F</kbd> fills the whole screen with the game. Press <kbd>F</kbd> again, <kbd>Esc</kbd>, or **Exit** to go back; leaving the game also ends it.
+
+- The actions and the mouse pointer disappear while the pointer rests. Move the mouse or tap the game to bring them back; they also stay visible while the game is paused.
+- The screen stays on while the game runs, as with a video. While the game is paused, the device can sleep as usual.
+- If the touch controls are on, they stay below the game.
+- On an Android phone, fullscreen hides the browser's bars and keeps the touch layouts described below.
+- iPhones do not allow it, so the button is not shown there. [Install Pecten](./index.md#install-as-an-app) instead.
+
 ## Mobile, portrait
 
 ![Portrait touch layout](./images/mobile-portrait.webp)
@@ -26,7 +36,7 @@ Keys work anywhere on the page, except while a text field has focus. When the wi
 Hold the phone upright for the layout closest to a real Game Boy Advance:
 
 - The header and footer are hidden, so the game spans the full width.
-- The actions become a row of icons above the game: Home, Pause, Touch, **Details**, Saves, and Settings. **Details** opens the cartridge panel that the desktop shows on the side.
+- The actions become a row of icons above the game: Home, Pause, Touch, Fullscreen, **Details**, Saves, and Settings. **Details** opens the cartridge panel that the desktop shows on the side.
 - The buttons fill the space below the game: L and R on top, the D-pad and A/B in the middle, Select and Start at the bottom.
 
 ## Mobile, landscape
