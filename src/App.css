@@ -149,7 +149,8 @@ main { width: 100%; flex: 1; }
 .touch-pill { min-width: 74px; height: 26px; padding: 0 12px; border: 1px solid var(--touch-border); border-radius: 13px; background: var(--touch-surface); font-size: 7px !important; }
 .touch-controls .is-pressed:not(.touch-dpad) { transform: translateY(3px); filter: brightness(1.2); box-shadow: none; }
 /* Touch control themes. The swatches in Settings reuse the same variables. */
-.touch-controls, .touch-theme-swatch, .app-shell.touch-play { --touch-bg: #1a1d18; --touch-surface: #282b24; --touch-border: #4a4e43; --touch-depth: #0e100c; --touch-label: #c9cdc1; --touch-face: #bb8df2; --touch-face-label: #1a1420; --touch-face-depth: #5b3f7a; --touch-ink: #e8e8e3; }
+/* Default theme. A single class each, so that the `data-touch-theme` rules below win. */
+.touch-controls, .touch-theme-swatch, .touch-play { --touch-bg: #1a1d18; --touch-surface: #282b24; --touch-border: #4a4e43; --touch-depth: #0e100c; --touch-label: #c9cdc1; --touch-face: #bb8df2; --touch-face-label: #1a1420; --touch-face-depth: #5b3f7a; --touch-ink: #e8e8e3; }
 [data-touch-theme="indigo"] { --touch-bg: #34327a; --touch-surface: #24224f; --touch-border: #5a58a8; --touch-depth: #15143a; --touch-label: #d8d7ff; --touch-face: #9c9ae0; --touch-face-label: #1d1c48; --touch-face-depth: #4b4996; --touch-ink: #ecebff; }
 [data-touch-theme="pikachu"] { --touch-bg: #f2cf3a; --touch-surface: #2d2a22; --touch-border: #b8960f; --touch-depth: #8a6f08; --touch-label: #f7e27a; --touch-face: #e2463a; --touch-face-label: #fff4ec; --touch-face-depth: #8e231b; --touch-ink: #2d2a22; }
 [data-touch-theme="emerald"] { --touch-bg: #0f4f3c; --touch-surface: #0a3528; --touch-border: #2b8a66; --touch-depth: #04201a; --touch-label: #c6f0dc; --touch-face: #3fd08f; --touch-face-label: #06291d; --touch-face-depth: #1d7552; --touch-ink: #dff7ec; }
@@ -298,7 +299,7 @@ kbd { min-width: 29px; padding: 6px; border: 1px solid #4b4f45; color: #d1d4ca; 
 
 /* Playing with touch controls: the chosen touch theme colours the whole page, in every layout. */
 .app-shell.touch-play { background: var(--touch-bg); color: var(--touch-ink); }
-.touch-play .brand, .touch-play .nav-link:not(.active), .touch-play .nav-icon-link, .touch-play .emulator-heading h1, .touch-play .site-footer, .touch-play .footer-dot, .touch-play .legal-disclaimer { color: var(--touch-ink); }
+.touch-play .brand, .touch-play .nav-link:not(.active), .touch-play .nav-icon-link, .touch-play .saved-count, .touch-play .emulator-heading h1, .touch-play .site-footer, .touch-play .footer-dot, .touch-play .legal-disclaimer { color: var(--touch-ink); }
 .touch-play .site-footer, .touch-play .legal-disclaimer { opacity: .75; }
 .touch-play .site-header, .touch-play .site-footer, .touch-play .legal-disclaimer { border-color: var(--touch-border); }
 .touch-play .emulator-heading-actions .secondary-button { border-color: var(--touch-border); background: var(--touch-surface); color: var(--touch-label); }
