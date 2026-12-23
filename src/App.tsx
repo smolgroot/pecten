@@ -774,7 +774,7 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
   // The phone layouts with touch controls already fill the screen; every other layout switches to this one.
   const fullscreenStage = fullscreen && !(settings.touchControls && phoneLayout)
   const actionsIdle = usePointerIdle(fullscreenStage && !paused)
-  useWakeLock(Boolean(game) && !paused && savePhase !== 'asking' && !runtimeError)
+  useWakeLock(Boolean(game) && fullscreen && !paused && savePhase !== 'asking' && !runtimeError)
   const switchFullscreen = useCallback(() => {
     toggleFullscreen().catch((error: unknown) => showToast(`Could not switch fullscreen: ${describeError(error).message}`, 'error'))
   }, [showToast])
