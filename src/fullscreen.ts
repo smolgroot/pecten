@@ -3,32 +3,55 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 // Phones already have a layout without site chrome while touch controls are on (see `.touch-play` in App.css).
 const PHONE_LAYOUT_QUERY = '(pointer: coarse) and (orientation: portrait), (pointer: coarse) and (max-height: 540px)'
 
-/** False on iPhones, where only videos can be fullscreen. */
+/** False on iPhones and wherever else the browser keeps fullscreen from web pages. */
 export function canUseFullscreen() {
   return document.fullscreenEnabled === true
 }
+
+// Set while the game only fills the window, because the browser did not grant real fullscreen. In an app
+// opened from the Home Screen there are no browser bars, so the two look nearly the same.
+let fillsWindow = false
+const FILL_CHANGE_EVENT = 'pecten:fillchange'
+
+function setFillsWindow(next: boolean) {
+  if (fillsWindow === next) return
+  fillsWindow = next
+  document.dispatchEvent(new Event(FILL_CHANGE_EVENT))
+}
+
+const isFullscreen = () => fillsWindow || document.fullscreenElement != null
 
 /**
  * Enters or leaves fullscreen. The whole document is used, not the game alone, so dialogs and
  * messages stay visible and replacing the game does not end it.
  */
 export async function toggleFullscreen() {
-  if (document.fullscreenElement) await document.exitFullscreen()
-  else await document.documentElement.requestFullscreen({ navigationUI: 'hide' })
+  if (isFullscreen()) return exitFullscreen()
+  try {
+    await document.documentElement.requestFullscreen({ navigationUI: 'hide' })
+  } catch {
+    // Missing or refused.
+    setFillsWindow(true)
+  }
 }
 
 export function exitFullscreen() {
+  setFillsWindow(false)
   // Rejects only when the browser has already left fullscreen by itself.
   if (document.fullscreenElement) void document.exitFullscreen().catch(() => {})
 }
 
 function subscribeFullscreen(onChange: () => void) {
   document.addEventListener('fullscreenchange', onChange)
-  return () => document.removeEventListener('fullscreenchange', onChange)
+  document.addEventListener(FILL_CHANGE_EVENT, onChange)
+  return () => {
+    document.removeEventListener('fullscreenchange', onChange)
+    document.removeEventListener(FILL_CHANGE_EVENT, onChange)
+  }
 }
 
 export function useFullscreen() {
-  return useSyncExternalStore(subscribeFullscreen, () => document.fullscreenElement != null)
+  return useSyncExternalStore(subscribeFullscreen, isFullscreen)
 }
 
 export function usePhoneLayout() {

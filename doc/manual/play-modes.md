@@ -27,7 +27,7 @@ Keys work anywhere on the page, except while a text field has focus. When the wi
 - The screen stays on while the game runs, as with a video. While the game is paused, the device can sleep as usual.
 - If the touch controls are on, they stay below the game.
 - On an Android phone, fullscreen hides the browser's bars and keeps the touch layouts described below.
-- iPhones do not allow it, so the button is not shown there. [Install Pecten](./index.md#install-as-an-app) instead.
+- Where the browser does not allow fullscreen, as on an iPhone, the game fills the window instead. [Install Pecten](./index.md#install-as-an-app) to get rid of the browser's bars too. The button is hidden while a touch layout described below already fills the window.
 
 ## Mobile, portrait
 

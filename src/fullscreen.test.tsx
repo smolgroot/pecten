@@ -22,6 +22,7 @@ let root: Root
 
 beforeEach(() => {
   element = null
+  exitFullscreen()
   request.mockClear()
   exit.mockClear()
   Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => element })
@@ -60,6 +61,23 @@ describe('fullscreen', () => {
     // Escape is handled by the browser, which only reports the change.
     await act(change(null))
     expect(container.textContent).toBe('false')
+  })
+
+  it('fills the window when the browser refuses fullscreen or has none', async () => {
+    function State() { return <>{String(useFullscreen())}</> }
+    act(() => root.render(<State />))
+    request.mockRejectedValueOnce(new Error('not granted'))
+    await act(toggleFullscreen)
+    expect(container.textContent).toBe('true')
+    await act(toggleFullscreen)
+    expect(container.textContent).toBe('false')
+
+    Reflect.deleteProperty(document.documentElement, 'requestFullscreen')
+    await act(toggleFullscreen)
+    expect(container.textContent).toBe('true')
+    act(exitFullscreen)
+    expect(container.textContent).toBe('false')
+    expect(exit).not.toHaveBeenCalled()
   })
 
   it('exits only when fullscreen', () => {
