@@ -22,8 +22,16 @@ export function isStandardGamepad(pad: Gamepad): boolean {
   return pad.mapping === 'standard'
 }
 
+// WebKit names controllers "<product> Extended Gamepad"; other browsers use other formats.
+const WEBKIT_NINTENDO_ID = /(Pro Controller|Joy-Con|Nintendo).* Extended Gamepad$/i
+// WebKit puts the button labelled A at index 0, B at 1, X at 2 and Y at 3. That is right for an Xbox
+// controller, but Nintendo prints A right, B bottom, X top and Y left.
+const NINTENDO_FACE_POSITIONS = [1, 0, 3, 2]
+
+/** Pressed buttons as standard layout indices, which are positions whatever the labels say. */
 export function pressedButtons(pad: Gamepad): number[] {
-  return pad.buttons.flatMap((button, index) => button.pressed ? [index] : [])
+  const labelled = WEBKIT_NINTENDO_ID.test(pad.id)
+  return pad.buttons.flatMap((button, index) => button.pressed ? [labelled ? NINTENDO_FACE_POSITIONS[index] ?? index : index] : [])
 }
 
 function stickMask(pad: Gamepad): number {

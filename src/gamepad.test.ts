@@ -1,14 +1,29 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { attachGamepads } from './gamepad'
+import { attachGamepads, pressedButtons } from './gamepad'
 import { DEFAULT_GAMEPAD_BINDINGS, assignInput, type GamepadBindings } from './inputBindings'
 import { GBA_KEYS } from './keypad'
 
 const { A, B, L, R, UP, LEFT, RIGHT, START } = GBA_KEYS
 
 type PadOptions = { index?: number; id?: string; mapping?: string; axes?: number[] }
-function pad(buttons: number[] = [], { index = 0, id = 'Pro Controller Extended Gamepad', mapping = 'standard', axes = [0, 0, 0, 0] }: PadOptions = {}) {
+function pad(buttons: number[] = [], { index = 0, id = 'Xbox Wireless Controller Extended Gamepad', mapping = 'standard', axes = [0, 0, 0, 0] }: PadOptions = {}) {
   return { index, id, mapping, axes, connected: true, buttons: Array.from({ length: 17 }, (_, button) => ({ pressed: buttons.includes(button), touched: false, value: 0 })) } as unknown as Gamepad
 }
+
+describe('pressedButtons', () => {
+  const positions = (id: string) => [0, 1, 2, 3, 4, 12].map((button) => pressedButtons(pad([button], { id }))[0])
+
+  it('turns the labels that WebKit reports for Nintendo controllers into positions', () => {
+    expect(positions('Pro Controller Extended Gamepad')).toEqual([1, 0, 3, 2, 4, 12])
+    expect(positions('Nintendo Switch Pro Controller Extended Gamepad')).toEqual([1, 0, 3, 2, 4, 12])
+    expect(positions('Joy-Con (L/R) Extended Gamepad')).toEqual([1, 0, 3, 2, 4, 12])
+  })
+
+  it('leaves other controllers and browsers alone', () => {
+    expect(positions('Xbox Wireless Controller Extended Gamepad')).toEqual([0, 1, 2, 3, 4, 12])
+    expect(positions('Pro Controller (STANDARD GAMEPAD Vendor: 057e Product: 2009)')).toEqual([0, 1, 2, 3, 4, 12])
+  })
+})
 
 describe('attachGamepads', () => {
   let pads: (Gamepad | null)[] = []
@@ -65,6 +80,11 @@ describe('attachGamepads', () => {
     expect(onInput).toHaveBeenCalledWith('stick')
     poll(pad([14], { axes: [1, 0, 0, 0] }))
     expect(pressed()).toBe(LEFT)
+  })
+
+  it('presses A with the button printed A on a Pro Controller in WebKit', () => {
+    poll(pad([0], { id: 'Pro Controller Extended Gamepad' }))
+    expect(pressed()).toBe(A)
   })
 
   it('combines several controllers', () => {
