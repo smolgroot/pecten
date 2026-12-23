@@ -27,7 +27,7 @@ sequenceDiagram
   participant Core as GbaCore
   participant Out as canvas · AudioWorklet
 
-  Page->>Emu: set_pressed_keys(keyboard | touch)<br/>(on every input change)
+  Page->>Emu: set_pressed_keys(keyboard | touch | gamepad)<br/>(on every input change)
   RAF->>Page: advanceFrame(timestamp)
   Page->>Emu: set_local_time(device time)
   loop each due frame, at most MAX_FRAMES_PER_CALLBACK
@@ -48,7 +48,7 @@ The Sound setting is a mute toggle plus a volume slider (a `GainNode` after the 
 
 ## Data flow
 
-The browser loads the WASM module, sends ROM bytes, key state, and stored save data in, and receives RGBA frames and save data out. `src/wasmBridge.ts` types the generated bindings. `src/keypad.ts` maps keyboard input by physical key position (`KeyboardEvent.code`): arrows for the D-pad, X/Z for A/B, A/S for L/R, Enter for Start, and Shift for Select. Keys are released when the page loses focus. `src/TouchControls.tsx` reports the on-screen buttons as a separate mask, and the page sends the OR of both, so neither input releases the other's buttons ([Controls](../manual/controls.md)).
+The browser loads the WASM module, sends ROM bytes, key state, and stored save data in, and receives RGBA frames and save data out. `src/wasmBridge.ts` types the generated bindings. `src/keypad.ts` maps keyboard input by physical key position (`KeyboardEvent.code`): using the player's bindings from `src/inputBindings.ts`. Keys are released when the page loses focus. `src/TouchControls.tsx` reports the on-screen buttons as a separate mask, and `src/gamepad.ts` does the same for game controllers, which it polls on every animation frame. The page sends the OR of all three, so no input releases another's buttons ([Controls](../manual/controls.md)).
 
 `src/backupStorage.ts` stores save data in its own IndexedDB database (`gba-wasm-saves`), keyed by the SHA-256 of the ROM, as versioned records (`version`, `backupType`, `data`, `savedAt`, and the optional `clockOffset`). The emulator page persists a save once the game has stopped writing for 30 frames, when the page is hidden, and when the emulator is replaced (`src/saveTracker.ts`). A clock set in the game is persisted the same way. Only what the game changed is written, and a game whose replacement fails to start keeps saving. `storeBackup` keeps whatever it is not given: setting only the clock leaves the save data and `savedAt` alone, and importing a save keeps `clockOffset`. A missing or invalid `clockOffset` loads as zero, so older records need no migration. A game that has set its clock but never saved, or has no save memory, gets a record with empty `data`, which is not loaded into the core. Write failures, such as storage quota, are shown in the status bar.
 

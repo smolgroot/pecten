@@ -6,7 +6,7 @@ Open **Settings** from the button above the game. Changes apply immediately and 
 
 ## Skip boot animation
 
-When off, every game starts with a two-second Pecten boot animation: the logo spins in and the name is typed out. Press any GBA button (keyboard or touch) to skip it. The emulated console draws it, but it is Pecten's own animation, not the original Game Boy Advance boot sequence. Games resumed from where you left off skip it. See [HLE BIOS](../rust-core/bios.md#boot-animation) for how it works.
+When off, every game starts with a two-second Pecten boot animation: the logo spins in and the name is typed out. Press any GBA button (keyboard, controller, or touch) to skip it. The emulated console draws it, but it is Pecten's own animation, not the original Game Boy Advance boot sequence. Games resumed from where you left off skip it. See [HLE BIOS](../rust-core/bios.md#boot-animation) for how it works.
 
 ## Game speed
 
@@ -48,9 +48,22 @@ The change shows at once, even while the game is paused, so you can compare the 
 
 The speaker button mutes and unmutes the game; the slider sets the volume. Browsers only allow sound after you interact with the page, so audio starts on your first key press, click, or tap. On iPhone and iPad, sound plays even with the Silent switch on (iOS 17 and later), like a video or music app.
 
+## Controls
+
+Changes which keys and controller buttons press each GBA button. Pick **Keyboard** or **Controller**, choose a slot, and press the key or button to use. The changes apply to every game.
+
+- Each GBA button has two slots, so two keys or buttons can do the same thing.
+- An input that already presses another GBA button moves to the new one.
+- <kbd>P</kbd>, <kbd>F2</kbd>, <kbd>F4</kbd>, <kbd>Esc</kbd>, <kbd>Ctrl</kbd>, <kbd>Alt</kbd>, and <kbd>⌘</kbd> cannot be used.
+- Press <kbd>Esc</kbd> or choose the slot again to cancel.
+- **Reset to defaults** restores the selected device only.
+- The left stick always works as the D-pad and cannot be changed.
+
+**Controller** also shows the detected controllers and the buttons being pressed. Keys and controllers do not reach the game while Settings is open. See [Controls and Shortcuts](./controls.md) for the defaults.
+
 ## Touch controls
 
-Shows the on-screen GBA buttons. It is on by default on phones and tablets and off on computers. The **Touch** button above the game toggles the same setting. See [Desktop and Mobile Play](./play-modes.md) for the layouts.
+Shows the on-screen GBA buttons. It is on by default on phones and tablets and off on computers. The **Touch** button above the game toggles the same setting. The buttons hide while you play with a [game controller](./controls.md#game-controllers) and come back when you touch the screen. See [Desktop and Mobile Play](./play-modes.md) for the layouts.
 
 The on-screen buttons and the keyboard work together, so you can use both at once.
 

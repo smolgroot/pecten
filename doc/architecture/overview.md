@@ -19,7 +19,7 @@ flowchart LR
     subgraph Shell["Vite + React shell (src/)"]
       direction TB
       App["App.tsx<br/>routes, settings, frame loop"]
-      Input["keypad.ts · TouchControls.tsx<br/>haptics.ts"]
+      Input["keypad.ts · gamepad.ts<br/>inputBindings.ts<br/>TouchControls.tsx · haptics.ts"]
       Home["CoverFlow.tsx · featuredGames.ts<br/>InstallPrompt.tsx"]
       Audio["audio.ts<br/>AudioWorklet + GainNode"]
       Store["backupStorage.ts · savedGames.ts"]
@@ -180,7 +180,8 @@ The app shell owns user experience: controls, canvas presentation, input handlin
 | --- | --- |
 | `App.tsx` | Routes (home, play, library), the frame loop, settings, and the Saves and Settings dialogs |
 | `wasmBridge.ts` | Loads and types the generated bindings |
-| `keypad.ts`, `TouchControls.tsx`, `haptics.ts` | Keyboard and touch input, haptic ticks |
+| `keypad.ts`, `gamepad.ts`, `TouchControls.tsx`, `haptics.ts` | Keyboard, controller, and touch input, haptic ticks |
+| `inputBindings.ts`, `ControlSettings.tsx` | Which keys and controller buttons press each GBA button, and the settings to change them |
 | `audio.ts` | AudioWorklet output at the game speed |
 | `saveTracker.ts` | Decides when a running game's save and clock setting are stored |
 | `storedSave.ts`, `StoredSaveDialogs.tsx` | Loads the stored save at launch, and protects one that could not be loaded |
