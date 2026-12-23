@@ -10,6 +10,7 @@ import { LaunchCancelledError, loadStoredSave, SaveSession, type SaveProblem, ty
 import { LaunchSaveDialog, ReplaceSaveDialog } from './StoredSaveDialogs'
 import { useLeaveGuard } from './leaveGuard'
 import { canUseFullscreen, exitFullscreen, toggleFullscreen, useFullscreen, usePhoneLayout, usePointerIdle } from './fullscreen'
+import { useWakeLock } from './wakeLock'
 import { attachKeyboard } from './keypad'
 import { attachGamepads } from './gamepad'
 import { DEFAULT_INPUT_BINDINGS, keyLabel, maskForInput, readInputBindings, type GbaButton, type InputBindings, type KeyboardBindings } from './inputBindings'
@@ -773,6 +774,7 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
   // The phone layouts with touch controls already fill the screen; every other layout switches to this one.
   const fullscreenStage = fullscreen && !(settings.touchControls && phoneLayout)
   const actionsIdle = usePointerIdle(fullscreenStage && !paused)
+  useWakeLock(Boolean(game) && fullscreen && !paused && savePhase !== 'asking' && !runtimeError)
   const switchFullscreen = useCallback(() => {
     toggleFullscreen().catch((error: unknown) => showToast(`Could not switch fullscreen: ${describeError(error).message}`, 'error'))
   }, [showToast])

@@ -24,6 +24,7 @@ Keys work anywhere on the page, except while a text field has focus. When the wi
 **Fullscreen** or <kbd>F</kbd> fills the whole screen with the game. Press <kbd>F</kbd> again, <kbd>Esc</kbd>, or **Exit** to go back; leaving the game also ends it.
 
 - The actions and the mouse pointer disappear while the pointer rests. Move the mouse or tap the game to bring them back; they also stay visible while the game is paused.
+- The screen stays on while the game runs, as with a video. While the game is paused, the device can sleep as usual.
 - If the touch controls are on, they stay below the game.
 - On an Android phone, fullscreen hides the browser's bars and keeps the touch layouts described below.
 - iPhones do not allow it, so the button is not shown there. [Install Pecten](./index.md#install-as-an-app) instead.
