@@ -349,6 +349,9 @@ kbd { min-width: 29px; padding: 6px; border: 1px solid #4b4f45; color: #d1d4ca; 
   .touch-play .emulator-heading { display: none; }
   .touch-play .actions-open .emulator-heading { position: absolute; z-index: 2; top: 56px; left: 0; right: 0; display: flex; justify-content: center; margin: 0; }
   .touch-play .emulator-heading-actions { max-width: calc(100% - 32px); flex-wrap: wrap; justify-content: center; padding: 6px; border: 1px solid var(--touch-border); background: color-mix(in srgb, var(--touch-bg) 88%, transparent); }
+  /* Compact, so on most phones the actions fit on one row instead of covering the touch buttons. */
+  .touch-play .emulator-heading-actions { gap: 5px; }
+  .touch-play .emulator-heading-actions .secondary-button { gap: 6px; padding-inline: 8px; }
   .touch-play .save-notice { position: absolute; z-index: 1; top: 52px; left: 50%; width: auto; margin: 0; padding: 2px 10px; white-space: nowrap; font-size: 10px; transform: translateX(-50%); }
   .touch-play .save-notice span { display: none; }
   .touch-play .landscape-actions-toggle { position: absolute; top: 12px; left: 50%; width: 40px; height: 34px; display: grid; place-items: center; border: 1px solid var(--touch-border); border-radius: 13px; background: var(--touch-surface); color: var(--touch-label); opacity: .42; transform: translateX(-50%); cursor: pointer; -webkit-tap-highlight-color: transparent; }
