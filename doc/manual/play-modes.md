@@ -2,6 +2,8 @@
 
 The play screen adapts to the device: a computer gets a keyboard layout with a side panel, and a phone gets on-screen buttons in portrait or landscape. The layout follows the screen and the input device; there is nothing to choose apart from the [Touch controls](./settings.md#touch-controls) setting.
 
+The screen stays on while a game runs, as with a video. While the game is paused, the device can sleep as usual.
+
 ## Desktop with a keyboard
 
 ![Desktop play screen](./images/play-desktop.webp)
@@ -24,7 +26,6 @@ Keys work anywhere on the page, except while a text field has focus. When the wi
 **Fullscreen** or <kbd>F</kbd> fills the whole screen with the game. Press <kbd>F</kbd> again, <kbd>Esc</kbd>, or **Exit** to go back; leaving the game also ends it.
 
 - The actions and the mouse pointer disappear while the pointer rests. Move the mouse or tap the game to bring them back; they also stay visible while the game is paused.
-- The screen stays on while the game runs, as with a video. While the game is paused, the device can sleep as usual.
 - If the touch controls are on, they stay below the game.
 - On an Android phone, fullscreen hides the browser's bars and keeps the touch layouts described below.
 - iPhones do not allow it, so the button is not shown there. [Install Pecten](./index.md#install-as-an-app) instead.
