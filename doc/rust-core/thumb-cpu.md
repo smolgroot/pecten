@@ -8,7 +8,7 @@ The CPU starts where the hardware BIOS hands over to the cartridge: `0x08000000`
 
 ## Execution model
 
-`step_with_cycles` performs one unit of work and advances the video clock and timers by its cycle estimate. In priority order:
+`step_with_cycles` performs one unit of work and advances the video clock and timers by the cycles it charges for it. In priority order:
 
 1. Run a pending DMA transfer (the CPU is stalled; see [Memory Map](./memory-map.md)).
 2. If halted, skip directly to the next display or timer event that can raise `IF`, or wake when `IE & IF != 0`.
