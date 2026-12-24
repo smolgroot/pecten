@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { arrangeLibrary } from './libraryView'
 import type { SavedGame } from './savedGames'
 
-function game(name: string, playedAt: number, favorite?: boolean): SavedGame {
+function game(name: string, playedAt: number | undefined, favorite?: boolean): SavedGame {
   return { id: name, name, playedAt, screenshot: '', rom: new ArrayBuffer(0), favorite }
 }
 
@@ -13,6 +13,12 @@ const all = { query: '', filter: 'all', sort: 'recent' } as const
 describe('arrangeLibrary', () => {
   it('lists favorites first, then the rest, newest first', () => {
     expect(names(arrangeLibrary(games, all, {}))).toEqual(['Golden Sun 10', 'Aladdin', 'Metroid Fusion', 'Golden Sun 2'])
+  })
+
+  it('lists games never started after the played ones, by name', () => {
+    const list = [game('Beta', undefined), game('Alpha', undefined), game('Played', 1), game('Played later', 2)]
+    expect(names(arrangeLibrary(list, all, {}))).toEqual(['Played later', 'Played', 'Alpha', 'Beta'])
+    expect(names(arrangeLibrary(list, { ...all, sort: 'playTime' }, { Beta: 500 }))).toEqual(['Beta', 'Played later', 'Played', 'Alpha'])
   })
 
   it('sorts by name with numbers in natural order', () => {

@@ -10,6 +10,8 @@ Pecten runs Game Boy Advance games in your browser. Everything stays on your dev
 2. Pick a `.gba` (or `.bin`) file. Pecten does not include any games; you bring your own ROM.
 3. The game opens on the play screen and is added to your library.
 
+To add games without starting them, use [**Add ROMs**](#add-several-roms) in My Library instead.
+
 If a file cannot be loaded, the play screen shows a diagnostic log with the file name, size, the stage that failed, and the error. Copy it into a bug report if you think the ROM should work.
 
 ::: tip
@@ -18,17 +20,17 @@ If a game stays black, the play screen shows **No video output yet** after about
 
 ## The home page
 
-The **Cartridges** cover flow lists every game you have played, most recent first, followed by a few well-known titles. Covers of games you have never loaded here are grey and their button reads **Insert cartridge**: it opens the file picker, because ROMs are never bundled. Covers of games in your library launch them directly.
+The **Cartridges** cover flow lists every game in your library, last played first, followed by a few well-known titles. Covers of games that are not in your library are grey and their button reads **Insert cartridge**: it opens the file picker, because ROMs are never bundled. Covers of games in your library launch them directly.
 
 ![Cover flow on the home page](./images/home-coverflow.webp)
 
 Scroll the covers by dragging, swiping, using the horizontal scroll wheel or trackpad, the arrow buttons, or the slider. With the cover flow focused, <kbd>←</kbd>/<kbd>→</kbd> move between covers and <kbd>Enter</kbd> launches the centred one. The covers advance on their own until you hover over or touch them.
 
-**Recently played** shows your last three games.
+**Recently played** shows the last three games you started.
 
 ## Your library
 
-**My Library** in the header opens your games: every ROM you have loaded, shown as a grid of covers. Click a cover to play the game.
+**My Library** in the header opens your games: every ROM you have loaded or added, shown as a grid of covers. Click a cover to play the game.
 
 Each ROM has one entry, recognized by its contents. Loading it again, even from a file with another name, updates the entry and its name and keeps its favorite and play time. Duplicates from earlier versions of Pecten are merged when you next open it, under the name you played last.
 
@@ -37,7 +39,7 @@ Each ROM has one entry, recognized by its contents. Loading it again, even from 
 - The **star** on a cover makes the game a favorite. Favorites stay at the top, and the **Favorites** tab shows only them.
 - **Search** by name, and **sort** by recently played, name, or most played.
 - The **⋯** button under a cover opens the menu of the game. **Delete** removes the game after you confirm, and can [erase its progress](#delete-a-game) too.
-- Each game shows the **time played**. The same figure appears in the game's **Details** (the side card on the play screen). It counts only while the game runs: not while paused, in a background tab, or after an error.
+- Each game shows the **time played**, or **Not played yet** if you have never started it. The same figure appears in the game's **Details** (the side card on the play screen). It counts only while the game runs: not while paused, in a background tab, or after an error.
 - The two buttons at the end of the toolbar switch between the **grid** and a compact **list**, which also shows when you last started each game. Your choice is remembered on this device.
 
 ![My Library as a list](./images/library-list.webp)
@@ -62,6 +64,20 @@ If the game is still loaded, deleting it closes it. If something cannot be delet
 ::: warning
 Erasing cannot be undone. The option is off each time you delete a game. [Download the save](./saves.md#export-a-save) first if you might want it back.
 :::
+
+### Add several ROMs
+
+There are two ways to bring in a ROM:
+
+| | **Load ROM** | **Add ROMs** |
+| --- | --- | --- |
+| Where | Header and home page | My Library |
+| Files | One | Several at once |
+| Starts the game | Yes, in place of the one that is open | No; a game that is open is not affected |
+
+Games you have added but never started come after the others when you sort by recently played.
+
+When all files are done, My Library tells how many games were added and lists every other file with the reason: it is not a valid ROM, it is already in your library, or the browser has no storage space left. A ROM that is already there keeps its name, favorite, and play time. If storage runs out, the games added so far stay.
 
 ## Install as an app
 

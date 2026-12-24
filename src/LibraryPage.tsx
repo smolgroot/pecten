@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react'
-import { ArrowDownToLine, HardDrive, LayoutGrid, List, Search, Star } from 'lucide-react'
+import { HardDrive, LayoutGrid, List, Search, Star } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import { AddRomsButton, AddRomsReport } from './AddRomsControls'
 import { DeleteGamesDialog } from './DeleteGamesDialog'
 import { describeError } from './describeError'
 import { GameCard } from './GameCard'
@@ -54,11 +55,15 @@ export function LibraryPage({ library, onPlay, onError }: { library: Library; on
   const remove = (game: SavedGame, options: { eraseProgress: boolean }) => {
     library.remove(game, options).catch((error: unknown) => onError(`Could not delete the game: ${describeError(error).message}`))
   }
+  const addFiles = (files: File[]) => {
+    library.addFiles(files).catch((error: unknown) => onError(`Could not show the games that were added: ${describeError(error).message}`))
+  }
   const filtering = query.trim() !== '' || filter !== 'all'
 
   return (
     <section className="saved-page">
-      <div className="saved-heading"><div><p className="eyebrow">YOUR ROMS</p><h1>My Library</h1><p>Your games and their snapshots stay on this device.</p></div><span className="library-count">{String(games.length).padStart(2, '0')}<small>GAMES</small></span></div>
+      <div className="saved-heading"><div><p className="eyebrow">YOUR ROMS</p><h1>My Library</h1><p>Your games and their snapshots stay on this device.</p></div>{games.length > 0 && <AddRomsButton className="secondary-button" adding={library.adding} onChoose={addFiles} />}<span className="library-count">{String(games.length).padStart(2, '0')}<small>GAMES</small></span></div>
+      <AddRomsReport adding={library.adding} onDismiss={library.dismissAdding} />
       {games.length > 0 && <div className="library-toolbar">
         <div className="library-tabs" role="group" aria-label="Show">
           <button type="button" className={filter === 'all' ? 'speed-option active' : 'speed-option'} aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>All <small>{games.length}</small></button>
@@ -73,7 +78,8 @@ export function LibraryPage({ library, onPlay, onError }: { library: Library; on
       </div>}
       {games.length === 0 ? (
         <div className="empty-saved"><div className="empty-emulator-icon"><HardDrive size={27} /></div><h2>No games yet</h2>
-          <p>Load a ROM and it will appear here with its cover and play time.</p><Link className="primary-button" to="/"><ArrowDownToLine size={18} /> Go to home</Link>
+          <p>Add your ROMs and they will appear here with their covers and play time. Adding does not start them.</p>
+          <div className="empty-actions"><AddRomsButton className="primary-button" adding={library.adding} onChoose={addFiles} /><Link className="secondary-button" to="/">Go to home</Link></div>
         </div>
       ) : visible.length === 0 ? (
         <div className="empty-saved"><div className="empty-emulator-icon">{filter === 'favorites' && !query.trim() ? <Star size={27} /> : <Search size={27} />}</div>

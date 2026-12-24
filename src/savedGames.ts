@@ -6,7 +6,8 @@ export type SavedGame = {
   /** The hash of the ROM (`hashRom`). Entries of earlier versions have a random id until they are merged. */
   id: string
   name: string
-  playedAt: number
+  /** When the game was last started. Absent until it is started for the first time. */
+  playedAt?: number
   screenshot: string
   rom: ArrayBuffer
   /** Pinned to the top of the library. Absent on entries stored before favorites existed. */
@@ -26,7 +27,11 @@ function openDatabase() {
   })
 }
 
-const newestFirst = (a: SavedGame, b: SavedGame) => b.playedAt - a.playedAt
+/** The name a game gets from its ROM file. */
+export const gameNameFromFile = (fileName: string) => fileName.replace(/\.(gba|bin)$/i, '')
+
+/** The last game started first, and games never started at the end. */
+export const newestFirst = (a: SavedGame, b: SavedGame) => (b.playedAt ?? 0) - (a.playedAt ?? 0)
 
 export async function getSavedGames(): Promise<SavedGame[]> {
   const database = await openDatabase()
@@ -48,7 +53,7 @@ async function changeLibrary(change: (store: IDBObjectStore) => void) {
   return new Promise<void>((resolve, reject) => {
     const transaction = database.transaction(STORE_NAME, 'readwrite')
     transaction.oncomplete = () => { database.close(); resolve() }
-    transaction.onerror = () => { database.close(); reject(transaction.error) }
+    // Every failure ends here. The error event comes earlier, when the transaction may not have its error yet.
     transaction.onabort = () => { database.close(); reject(transaction.error ?? new Error('Updating the library was aborted by the browser.')) }
     change(transaction.objectStore(STORE_NAME))
   })
@@ -94,6 +99,20 @@ export async function saveGame({ name, rom, screenshot }: { name: string; rom: U
     screenshot: screenshot || stored?.screenshot || '',
     rom: rom.slice().buffer as ArrayBuffer,
   }))
+}
+
+/**
+ * Adds a ROM without starting it. When the library already has it, changes nothing and returns the name it
+ * has there.
+ */
+export async function addUnplayedGame(name: string, rom: ArrayBuffer): Promise<string | undefined> {
+  const id = await hashRom(new Uint8Array(rom))
+  let knownAs: string | undefined
+  await updateEntry(id, (stored) => {
+    knownAs = stored?.name
+    return stored ? undefined : { id, name, screenshot: '', rom }
+  })
+  return knownAs
 }
 
 /** Records that a game was started. The name it was started under is kept, because its play time is counted under it. */
