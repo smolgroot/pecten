@@ -1,6 +1,6 @@
 # ARM7TDMI CPU
 
-The CPU is an ARMv4T interpreter (`ThumbCpu` in `rust/src/cpu/`: `mod.rs` holds the core state and stepping, `arm.rs` and `thumb.rs` the two instruction sets, `alu.rs` the flags and shifter, and `bios_hle.rs` the SWI services) with a high-level-emulated (HLE) BIOS. It passes the ARM and Thumb suites from [jsmolka/gba-tests](https://github.com/jsmolka/gba-tests) (see [Testing Strategy](./testing-strategy.md)); that is evidence of instruction-level correctness, not of compatibility with any particular game.
+The CPU is an ARMv4T interpreter (`ThumbCpu` in `rust/src/cpu/`: `mod.rs` holds the core state and stepping, `arm.rs` and `thumb.rs` the two instruction sets, `alu.rs` the flags and shifter, `bus.rs` the memory accesses and their cycles, and `bios_hle.rs` the SWI services) with a high-level-emulated (HLE) BIOS. It passes the ARM and Thumb suites from [jsmolka/gba-tests](https://github.com/jsmolka/gba-tests) (see [Testing Strategy](./testing-strategy.md)); that is evidence of instruction-level correctness, not of compatibility with any particular game.
 
 ## Boot
 
@@ -79,4 +79,30 @@ Every path that returns `UnsupportedArmInstruction`/`UnsupportedInstruction` was
 
 ## Timing
 
-Cycle counts are per-instruction-family estimates. They do not model cartridge or device wait states or the prefetch buffer. An instruction whose condition fails takes 1 cycle. ALU operations take 1 cycle, with +1 for a register-specified shift and +2 for a PC write. Branches take 3. Single loads/stores take 3/2 (+2 for a PC load). Block transfers take the register count +2/+1. Multiplies use the ARM7TDMI early-termination `m` cycles, and `SWP` takes 4. Exception entry takes 3. BIOS call costs are listed in [HLE BIOS](./bios.md#timing).
+An instruction costs the sum of the accesses it makes and its internal cycles. `bus.rs` charges each one as it happens, following the ARM7TDMI access sequence of non-sequential (N), sequential (S), and internal (I) cycles:
+
+| Instruction | Cycles |
+| --- | --- |
+| Data processing, `MRS`/`MSR`, a failed condition, the first half of Thumb `BL` | 1S |
+| Register-specified shift | +1I |
+| `B`, `BL`, `BX`, and any data processing that writes PC | +1N +1S |
+| `LDR`, `LDRH`, `LDRB`, and signed loads | 1S + 1N + 1I |
+| `STR`, `STRH`, `STRB` | 2N |
+| `LDM`, `POP` of *n* registers | *n*S + 1N + 1I |
+| `STM`, `PUSH` of *n* registers | (*n*-1)S + 2N |
+| Any load into PC | +1N +1S |
+| `SWP` | 1S + 2N + 1I |
+| `MUL` / `MLA`, `UMULL`, `SMULL` / `UMLAL`, `SMLAL` | 1S + *m*I / (*m*+1)I / (*m*+2)I |
+
+*m* is 1 to 4, from the multiplier's early termination. An empty register list transfers one word, PC.
+
+`MemoryMap::access_cycles` (`rust/src/memory/access.rs`) prices every access from its address, width, and N or S kind. It is the only place that does. **Every region still costs 1 cycle per access**: cartridge and device wait states (TIME-02) and the prefetch buffer (TIME-03) are not modeled. DMA, BIOS services, open-bus values, rendering, and host reads are not CPU accesses and are not charged there.
+
+How the opcode fetches are charged:
+- Each instruction pays for one fetch, at the address the pipeline has reached: 8 bytes ahead in ARM state, 4 in Thumb state. No fetch is owed to the next instruction, so save states hold no timing state.
+- A write to PC adds the two fetches that refill the pipeline, at the target and in the target's state.
+- After a data access or an internal cycle, the fetch is charged as non-sequential. The table above shows the ARM manual's view, where the fetch after an internal cycle is sequential. On the cartridge bus the burst has ended by then ([GBATEK](https://problemkaputt.de/gbatek.htm#gbagamepakprefetch), "Prefetch Disable Bug"). A load into PC is the exception and follows the ARM manual.
+
+Time advances after the whole instruction, so its accesses to I/O all see the state from before it.
+
+Exception entry takes 3 cycles. BIOS call costs are listed in [HLE BIOS](./bios.md#timing).

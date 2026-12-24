@@ -152,10 +152,12 @@ use crate::backup::{Backup, BackupKind};
 use crate::clock_chip::ClockChip;
 use crate::state::impl_state;
 
+mod access;
 mod debug_log;
 mod dma;
 mod timers;
 
+pub use access::{AccessKind, AccessWidth};
 pub use debug_log::{
     DEBUG_LOG_BASE, DEBUG_LOG_END, DebugLog, DebugLogLine, LOG_DEBUG, LOG_ERROR, LOG_FATAL,
     LOG_INFO, LOG_WARN,

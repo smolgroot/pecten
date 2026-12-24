@@ -81,31 +81,6 @@ pub(super) fn multiply_array_cycles(multiplier: u32, signed: bool) -> u32 {
     }
 }
 
-/// Word load; a misaligned address rotates the aligned word right by the byte offset.
-pub(super) fn load_word(memory: &MemoryMap, address: u32) -> u32 {
-    memory
-        .read_u32(address & !3)
-        .rotate_right((address & 3) * 8)
-}
-
-/// Halfword load; a misaligned address rotates the aligned halfword right by 8 (ARM7TDMI).
-pub(super) fn load_halfword(memory: &MemoryMap, address: u32) -> u32 {
-    u32::from(memory.read_u16(address & !1)).rotate_right((address & 1) * 8)
-}
-
-pub(super) fn load_signed_byte(memory: &MemoryMap, address: u32) -> u32 {
-    i32::from(memory.read_u8(address) as i8) as u32
-}
-
-/// Signed halfword load; a misaligned address loads the sign-extended byte instead (ARM7TDMI).
-pub(super) fn load_signed_halfword(memory: &MemoryMap, address: u32) -> u32 {
-    if address & 1 != 0 {
-        load_signed_byte(memory, address)
-    } else {
-        i32::from(memory.read_u16(address) as i16) as u32
-    }
-}
-
 pub(super) fn sign_extend(value: u32, bits: u32) -> u32 {
     ((value << (32 - bits)) as i32 >> (32 - bits)) as u32
 }
