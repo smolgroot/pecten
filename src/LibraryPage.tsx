@@ -83,7 +83,7 @@ export function LibraryPage({ library, onPlay, onError }: { library: Library; on
     }
   }
   const toggleFavorite = (game: SavedGame) => {
-    library.setFavorite(game.id, !game.favorite).catch((error: unknown) => onError(`Could not update favorites: ${describeError(error).message}`))
+    library.setFavorite(game, !game.favorite).catch((error: unknown) => onError(`Could not update favorites: ${describeError(error).message}`))
   }
   const cancelRemoval = useCallback(() => setPendingRemoval(null), [])
   const remove = (game: SavedGame, options: { eraseProgress: boolean }) => {

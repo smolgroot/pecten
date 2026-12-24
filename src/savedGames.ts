@@ -91,6 +91,25 @@ async function updateEntry(id: string, update: (stored: SavedGame | undefined) =
   }
 }
 
+/** The library has no entry with the id to change, because it was deleted or has another id by now. */
+export class MissingGameError extends Error {
+  constructor() {
+    super('The game is no longer in your library.')
+    this.name = 'MissingGameError'
+  }
+}
+
+/** As `updateEntry`, for an entry that must exist. Rejects with `MissingGameError` when it does not. */
+async function changeEntry(id: string, change: (stored: SavedGame) => SavedGame) {
+  let found = false
+  await updateEntry(id, (stored) => {
+    if (!stored) return
+    found = true
+    return change(stored)
+  })
+  if (!found) throw new MissingGameError()
+}
+
 /** Adds a ROM that is being started, or updates its entry when the library already has it. */
 export async function saveGame({ name, rom, screenshot }: { name: string; rom: Uint8Array; screenshot: string }) {
   const id = await hashRom(rom)
@@ -120,12 +139,12 @@ export async function addUnplayedGame(name: string, rom: ArrayBuffer): Promise<s
 
 /** Records that a game was started. The name it was started under is kept, because its play time is counted under it. */
 export async function markSavedGamePlayed(id: string, name: string) {
-  await updateEntry(id, (stored) => stored && { ...stored, name, playedAt: Date.now() })
+  await changeEntry(id, (stored) => ({ ...stored, name, playedAt: Date.now() }))
 }
 
 /** Replaces the library picture of a ROM, for example with a save-state frame. */
 export async function updateSavedGameScreenshot(id: string, screenshot: string) {
-  await updateEntry(id, (stored) => stored && { ...stored, screenshot })
+  await changeEntry(id, (stored) => ({ ...stored, screenshot }))
 }
 
 /**
@@ -205,12 +224,22 @@ export async function eraseGameProgress(id: string, name: string, romHash: strin
   if (!games.some((game) => game.id !== id && game.name === currentName)) removePlayTime(currentName)
 }
 
+/** Rejects with `MissingGameError` when there is no such entry. */
 export async function deleteSavedGame(id: string) {
-  await changeLibrary((store) => store.delete(id))
+  let found = false
+  await changeLibrary((store) => {
+    const request = store.get(id)
+    request.onsuccess = () => {
+      if (request.result === undefined) return
+      found = true
+      store.delete(id)
+    }
+  })
+  if (!found) throw new MissingGameError()
 }
 
 export async function setSavedGameFavorite(id: string, favorite: boolean) {
-  await updateEntry(id, (stored) => stored && { ...stored, favorite })
+  await changeEntry(id, (stored) => ({ ...stored, favorite }))
 }
 
 export async function addSavedGameTag(id: string, tag: string) {

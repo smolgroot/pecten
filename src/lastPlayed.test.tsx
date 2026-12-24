@@ -84,3 +84,25 @@ it('does not list a game that was never started as recently played on the home p
   const covers = [...container.querySelectorAll<HTMLElement>('[role="option"]')]
   expect(covers.slice(0, 3).map((cover) => cover.getAttribute('aria-label'))).toEqual(['Recent, in your library', 'Long ago, in your library', 'Never started, in your library'])
 })
+
+it('starts a game at once while duplicates are still being merged, and records it afterwards', async () => {
+  const digest = crypto.subtle.digest.bind(crypto.subtle)
+  let release = () => {}
+  const held = new Promise<void>((resolve) => { release = resolve })
+  // The first ROM to be hashed is that of the merge.
+  vi.spyOn(crypto.subtle, 'digest').mockImplementationOnce(async (algorithm, data) => {
+    await held
+    return digest(algorithm, data)
+  })
+  window.history.replaceState(null, '', '/library')
+  await act(async () => root.render(<BrowserRouter><App /></BrowserRouter>))
+  await settle()
+  await act(async () => container.querySelector<HTMLElement>('[aria-label="Play Long ago"]')!.click())
+  await settle()
+  expect(window.location.pathname).toBe('/play')
+  expect([...games.values()].map((game) => game.playedAt)).toEqual([1000, 2000])
+
+  release()
+  await settle()
+  expect([...games.values()].find((game) => game.name === 'Long ago')!.playedAt).toBeGreaterThan(2000)
+})

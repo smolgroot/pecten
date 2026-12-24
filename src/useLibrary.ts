@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { addRomFiles, type AddRomsProgress } from './addRoms'
 import { hashRom } from './backupStorage'
 import { describeError } from './describeError'
-import { addSavedGameTag, deleteSavedGame, eraseGameProgress, getSavedGames, isRomHash, markSavedGamePlayed, mergeSavedGames, removeSavedGameTag, saveGame, setSavedGameFavorite, updateSavedGameScreenshot, type SavedGame } from './savedGames'
+import { addSavedGameTag, deleteSavedGame, eraseGameProgress, getSavedGames, isRomHash, markSavedGamePlayed, mergeSavedGames, MissingGameError, removeSavedGameTag, saveGame, setSavedGameFavorite, updateSavedGameScreenshot, type SavedGame } from './savedGames'
 import { loadPecten, type PectenModule } from './wasmBridge'
 
 /** What became of one game of several. `problem` says why it was not changed. */
@@ -10,7 +10,7 @@ export type GameResult = { id: string; name: string; problem?: string }
 
 export type SeveralProgress = { action: 'delete' | 'tag'; total: number; results: GameResult[]; done: boolean }
 
-/** The ROMs kept on this device, newest first, and every way to change them. Changes reject when the browser refuses them. */
+/** The ROMs kept on this device, newest first, and every way to change them. Changes reject when the browser refuses them, or the game is gone. */
 export type Library = {
   games: SavedGame[]
   /** The entry with an id, which may be the one it had before duplicates were merged. */
@@ -24,7 +24,7 @@ export type Library = {
   dismissAdding: () => void
   /** Records that a game of the library was started. */
   markPlayed: (game: SavedGame) => Promise<void>
-  /** Deletes a game. When that fails, it stays in the library, even if its progress has been erased. */
+  /** Deletes a game. When that fails, it stays in the library, even if its progress has been erased. Resolves too when it is already gone. */
   remove: (game: SavedGame, options: { eraseProgress: boolean }) => Promise<void>
   /** Deletes games one at a time, going on after a failure. `changing` tells how it went. */
   removeSeveral: (games: SavedGame[], options: { eraseProgress: boolean }) => Promise<GameResult[]>
@@ -33,7 +33,7 @@ export type Library = {
   /** The games being changed together, or changed last, until dismissed. Kept here like `adding`. */
   changing: SeveralProgress | null
   dismissChanging: () => void
-  setFavorite: (id: string, favorite: boolean) => Promise<void>
+  setFavorite: (game: SavedGame, favorite: boolean) => Promise<void>
   addTag: (id: string, tag: string) => Promise<void>
   removeTag: (id: string, tag: string) => Promise<void>
   /** Shows a gameplay frame as the picture of a ROM. */
@@ -81,6 +81,24 @@ export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoad
 
   const find = useCallback((id: string) => games.find((game) => game.id === currentId(id)), [games])
 
+  /**
+   * Runs `change` with the id that the entry of a game has now. It waits for the merge, because a change
+   * that the browser makes wait for it instead would look for the old id afterwards.
+   */
+  const changeEntry = useCallback(async ({ id: shownId, rom }: SavedGame, change: (id: string) => Promise<void>) => {
+    await merging.current
+    const id = currentId(shownId)
+    try {
+      await change(id)
+    } catch (error) {
+      if (!(error instanceof MissingGameError) || isRomHash(id)) throw error
+      // Another tab may have merged it.
+      const romHash = await hashRom(new Uint8Array(rom))
+      await change(romHash)
+      mergedIds.current.set(shownId, romHash)
+    }
+  }, [])
+
   const add = useCallback(async (game: { name: string; rom: Uint8Array; screenshot: string }) => {
     await saveGame(game)
     await refresh()
@@ -101,10 +119,10 @@ export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoad
 
   const dismissAdding = useCallback(() => setAdding(null), [])
 
-  const markPlayed = useCallback(async ({ id, name }: SavedGame) => {
-    await markSavedGamePlayed(currentId(id), name)
+  const markPlayed = useCallback(async (game: SavedGame) => {
+    await changeEntry(game, (id) => markSavedGamePlayed(id, game.name))
     await refresh()
-  }, [refresh])
+  }, [changeEntry, refresh])
 
   const changeSeveral = useCallback(async (action: SeveralProgress['action'], games: SavedGame[], change: (game: SavedGame) => Promise<void>) => {
     const total = games.length
@@ -131,16 +149,22 @@ export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoad
 
   const dismissChanging = useCallback(() => setChanging(null), [])
 
-  const deleteGame = useCallback(async ({ id: shownId, name, rom }: SavedGame, { eraseProgress }: { eraseProgress: boolean }) => {
-    // The names of the entries decide whether their play time goes, so they must not change meanwhile.
-    if (eraseProgress) await merging.current
-    const romHash = isRomHash(shownId) ? shownId : await hashRom(new Uint8Array(rom))
+  const deleteGame = useCallback(async (game: SavedGame, { eraseProgress }: { eraseProgress: boolean }) => {
+    // Waited for here, so that the game is not kept closed for as long.
+    await merging.current
+    const romHash = isRomHash(game.id) ? game.id : await hashRom(new Uint8Array(game.rom))
     await withGameClosed(romHash, { keepProgress: !eraseProgress }, async () => {
-      // The entry goes last, so that a failure leaves the game to try again.
-      if (eraseProgress) await eraseGameProgress(currentId(shownId), name, romHash)
-      await deleteSavedGame(currentId(shownId))
+      try {
+        await changeEntry(game, async (id) => {
+          // The entry goes last, so that a failure leaves the game to try again.
+          if (eraseProgress) await eraseGameProgress(id, game.name, romHash)
+          await deleteSavedGame(id)
+        })
+      } catch (error) {
+        if (!(error instanceof MissingGameError)) throw error
+      }
     })
-  }, [withGameClosed])
+  }, [changeEntry, withGameClosed])
 
   const remove = useCallback(async (game: SavedGame, options: { eraseProgress: boolean }) => {
     await deleteGame(game, options)
@@ -151,10 +175,10 @@ export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoad
     changeSeveral('delete', games, (game) => deleteGame(game, options))
   ), [changeSeveral, deleteGame])
 
-  const setFavorite = useCallback(async (id: string, favorite: boolean) => {
-    await setSavedGameFavorite(currentId(id), favorite)
+  const setFavorite = useCallback(async (game: SavedGame, favorite: boolean) => {
+    await changeEntry(game, (id) => setSavedGameFavorite(id, favorite))
     await refresh()
-  }, [refresh])
+  }, [changeEntry, refresh])
 
   const addTag = useCallback(async (id: string, tag: string) => {
     await addSavedGameTag(currentId(id), tag)
