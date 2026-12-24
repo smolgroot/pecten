@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent } from 'react'
-import { ArrowDownToLine, ArrowLeft, Blend, BookOpen, ChevronRight, Clock, CodeXml, Download, Feather, Gamepad2, Grid3x3, HardDrive, House, Info, Maximize, Menu, Minimize, Palette, Pause, Play, Rabbit, Rocket, Save, Search, Settings, Square, Star, Upload, Trash2, Turtle, VibrateOff, Volume2, VolumeX, X, Zap, type LucideProps } from 'lucide-react'
+import { ArrowDownToLine, ArrowLeft, Blend, BookOpen, ChevronRight, Clock, CodeXml, Download, Feather, Gamepad2, Grid3x3, HardDrive, House, Info, Maximize, Menu, Minimize, Palette, Pause, Play, Rabbit, Rocket, Save, Settings, Square, Upload, Turtle, VibrateOff, Volume2, VolumeX, X, Zap, type LucideProps } from 'lucide-react'
 import { Link, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { loadPecten, type PectenEmulator } from './wasmBridge'
-import { deleteSavedGame, getSavedGames, saveGame, setSavedGameFavorite, updateSavedGameScreenshot, type SavedGame } from './savedGames'
+import type { SavedGame } from './savedGames'
+import { useLibrary } from './useLibrary'
+import { LibraryPage } from './LibraryPage'
+import { GameBoxArt } from './GameBoxArt'
+import { describeError } from './describeError'
+import { formatSavedDate } from './formatSavedDate'
 import { localTimeSeconds } from './localTime'
 import { SaveTracker } from './saveTracker'
 import { deleteSuspendState, hashRom, loadBackup, loadStates, loadSuspendState, STATE_SLOTS, storeBackup, storeState, SUSPEND_SLOT, validateSaveFile, type StoredState } from './backupStorage'
@@ -25,8 +30,7 @@ import { FEATURED_GAMES, boxArtSources, buildShowcase, type ShowcaseItem } from 
 import { CoverFlow } from './CoverFlow'
 import { CartridgeShell } from './CartridgeShell'
 import { HandheldIllustration } from './HandheldIllustration'
-import { addPlayTime, formatPlayTime, getAllPlayTimes, getPlayTime } from './playStats'
-import { arrangeLibrary, type LibraryFilter, type LibrarySort } from './libraryView'
+import { addPlayTime, formatPlayTime, getPlayTime } from './playStats'
 
 type ActiveGame = { launchId: number; name: string; status: string; pixels: Uint8ClampedArray; emulator: PectenEmulator; rom: Uint8Array; romHash: string; backupType: string; saves: SaveSession }
 type LaunchQuestion = { name: string; problem: SaveProblem }
@@ -154,10 +158,6 @@ function keyboardControls(bindings: KeyboardBindings): [string, string][] {
   ]
 }
 
-function formatSavedDate(timestamp: number) {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(timestamp)
-}
-
 function fileToImage(pixels: Uint8ClampedArray) {
   const canvas = document.createElement('canvas')
   canvas.width = 240
@@ -187,28 +187,12 @@ function hasVisibleVideo(pixels: Uint8ClampedArray) {
   return false
 }
 
-function describeError(error: unknown) {
-  if (error instanceof Error) return { message: error.message, stack: error.stack }
-  if (typeof error === 'string') return { message: error, stack: undefined }
-  try {
-    return { message: JSON.stringify(error), stack: undefined }
-  } catch {
-    return { message: String(error), stack: undefined }
-  }
-}
-
 function GithubMark() {
   return (
     <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="currentColor">
       <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.726-4.043-1.61-4.043-1.61-.546-1.387-1.333-1.756-1.333-1.756-1.09-.745.083-.73.083-.73 1.205.085 1.84 1.237 1.84 1.237 1.07 1.834 2.807 1.304 3.492.997.108-.775.42-1.305.762-1.605-2.665-.303-5.467-1.334-5.467-5.931 0-1.31.468-2.381 1.236-3.221-.124-.303-.536-1.524.117-3.176 0 0 1.008-.322 3.301 1.23a11.5 11.5 0 0 1 6.009 0c2.292-1.552 3.298-1.23 3.298-1.23.655 1.652.243 2.873.12 3.176.77.84 1.235 1.911 1.235 3.221 0 4.61-2.807 5.625-5.48 5.921.431.372.815 1.103.815 2.222 0 1.604-.015 2.896-.015 3.29 0 .322.216.694.825.576C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
     </svg>
   )
-}
-
-function GameBoxArt({ name, fallback, alt, className }: { name: string; fallback: string; alt: string; className?: string }) {
-  const sources = [...boxArtSources(name, import.meta.env.BASE_URL), fallback || `${import.meta.env.BASE_URL}logo.png`]
-  const [failed, setFailed] = useState(0)
-  return <img className={className} src={sources[Math.min(failed, sources.length - 1)]} alt={alt} onError={() => setFailed((count) => count + 1)} />
 }
 
 function CartridgeMockup({ name }: { name: string }) {
@@ -239,7 +223,8 @@ function App() {
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const [activeGame, setActiveGame] = useState<ActiveGame | null>(null)
-  const [savedGames, setSavedGames] = useState<SavedGame[]>([])
+  const library = useLibrary()
+  const { games: savedGames, add: addToLibrary, updateScreenshot } = library
   const [appStatus, setAppStatus] = useState('Initializing WebAssembly')
   const [romLoadLog, setRomLoadLog] = useState<string | null>(null)
   const [launchQuestion, setLaunchQuestion] = useState<LaunchQuestion | null>(null)
@@ -266,9 +251,6 @@ function App() {
       if (mounted) setAppStatus(wasm.hello('GBA'))
     }).catch((error: unknown) => {
       if (mounted) setAppStatus(error instanceof Error ? error.message : 'WebAssembly failed to load')
-    })
-    void getSavedGames().then((games) => {
-      if (mounted) setSavedGames(games)
     })
     const saveTracker = saveTrackerRef
     const retiredEmulators = retiredEmulatorsRef
@@ -388,15 +370,7 @@ function App() {
       setRomLoadLog(null)
       const pixels = await executeRom(rom, name, { resume: true })
       stage = 'saving game to local library'
-      const game: SavedGame = {
-        id: crypto.randomUUID(),
-        name,
-        playedAt: Date.now(),
-        screenshot: hasVisibleVideo(pixels) ? fileToImage(pixels) : '',
-        rom: rom.buffer.slice(rom.byteOffset, rom.byteOffset + rom.byteLength) as ArrayBuffer,
-      }
-      await saveGame(game)
-      setSavedGames(await getSavedGames())
+      await addToLibrary({ name, rom, screenshot: hasVisibleVideo(pixels) ? fileToImage(pixels) : '' })
       setRomLoadLog(null)
       navigate('/play')
     } catch (error) {
@@ -434,29 +408,9 @@ function App() {
 
   /** Shows a gameplay frame in the library; a failed update never affects the save itself. */
   const updateLibraryScreenshot = useCallback((name: string, screenshot: string) => {
-    void updateSavedGameScreenshot(name, screenshot)
-      .then(getSavedGames)
-      .then(setSavedGames)
+    void updateScreenshot(name, screenshot)
       .catch((error: unknown) => console.warn('Could not update the library screenshot', error))
-  }, [])
-
-  async function removeGame(id: string) {
-    try {
-      await deleteSavedGame(id)
-      setSavedGames(await getSavedGames())
-    } catch (error) {
-      setAppStatus(`Could not remove the game: ${describeError(error).message}`)
-    }
-  }
-
-  async function toggleFavorite(game: SavedGame) {
-    try {
-      await setSavedGameFavorite(game.id, !game.favorite)
-      setSavedGames(await getSavedGames())
-    } catch (error) {
-      setAppStatus(`Could not update favorites: ${describeError(error).message}`)
-    }
-  }
+  }, [updateScreenshot])
 
   const triggerLoad = () => {
     navigate('/play')
@@ -490,7 +444,7 @@ function App() {
         <Routes>
           <Route path="/" element={<HomePage savedGames={savedGames} onLoad={triggerLoad} onResume={resumeGame} onQuickStart={quickStart} />} />
           <Route path="/play" element={<EmulatorPage key={activeGame?.launchId ?? 'empty'} game={activeGame} status={appStatus} errorLog={romLoadLog} settings={settings} onSettingsChange={updateSettings} onLoad={triggerLoad} onRuntimeError={setAppStatus} saveTrackerRef={saveTrackerRef} onImportSave={importSave} onSnapshot={updateLibraryScreenshot} />} />
-          <Route path="/saved-games" element={<SavedGamesPage games={savedGames} onResume={resumeGame} onRemove={removeGame} onToggleFavorite={toggleFavorite} />} />
+          <Route path="/saved-games" element={<LibraryPage library={library} onPlay={resumeGame} onError={setAppStatus} />} />
           <Route path="*" element={<HomePage savedGames={savedGames} onLoad={triggerLoad} onResume={resumeGame} onQuickStart={quickStart} />} />
         </Routes>
       </main>
@@ -1191,71 +1145,6 @@ function PlayTime({ name }: { name: string }) {
     return () => window.clearInterval(timer)
   }, [name])
   return <div className="play-time"><Clock size={15} aria-hidden="true" /><span>TIME PLAYED</span><strong>{formatPlayTime(total)}</strong></div>
-}
-
-const LIBRARY_SORT_OPTIONS: { sort: LibrarySort; label: string }[] = [
-  { sort: 'recent', label: 'Recently played' },
-  { sort: 'name', label: 'Name' },
-  { sort: 'playTime', label: 'Most played' },
-]
-
-function SavedGamesPage({ games, onResume, onRemove, onToggleFavorite }: { games: SavedGame[]; onResume: (game: SavedGame) => void; onRemove: (id: string) => void | Promise<void>; onToggleFavorite: (game: SavedGame) => void | Promise<void> }) {
-  const [query, setQuery] = useState('')
-  const [filter, setFilter] = useState<LibraryFilter>('all')
-  const [sort, setSort] = useState<LibrarySort>('recent')
-  const [pendingRemoval, setPendingRemoval] = useState<SavedGame | null>(null)
-  // Read once per mount: the library is not open while a game runs.
-  const [playTimes] = useState(getAllPlayTimes)
-  const favoriteCount = games.filter((game) => game.favorite).length
-  const visible = arrangeLibrary(games, { query, filter, sort }, playTimes)
-  const filtering = query.trim() !== '' || filter !== 'all'
-
-  return (
-    <section className="saved-page">
-      <div className="saved-heading"><div><p className="eyebrow">LOCAL LIBRARY</p><h1>Saved games</h1><p>Your ROMs and play snapshots stay on this device.</p></div><span className="library-count">{String(games.length).padStart(2, '0')}<small>GAMES</small></span></div>
-      {games.length > 0 && <div className="library-toolbar">
-        <div className="library-tabs" role="group" aria-label="Show">
-          <button type="button" className={filter === 'all' ? 'speed-option active' : 'speed-option'} aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>All <small>{games.length}</small></button>
-          <button type="button" className={filter === 'favorites' ? 'speed-option active' : 'speed-option'} aria-pressed={filter === 'favorites'} onClick={() => setFilter('favorites')}><Star size={13} /> Favorites <small>{favoriteCount}</small></button>
-        </div>
-        <label className="library-search"><Search size={15} aria-hidden="true" /><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search games" aria-label="Search games" /></label>
-        <label className="library-sort"><span>SORT</span><select value={sort} onChange={(event) => setSort(event.target.value as LibrarySort)}>{LIBRARY_SORT_OPTIONS.map(({ sort: value, label }) => <option key={value} value={value}>{label}</option>)}</select></label>
-      </div>}
-      {games.length === 0 ? (
-        <div className="empty-saved"><div className="empty-emulator-icon"><HardDrive size={27} /></div><h2>No saved games yet</h2>
-          <p>Load a ROM and it will appear here with a screenshot and play date.</p><Link className="primary-button" to="/"><ArrowDownToLine size={18} /> Go to home</Link>
-        </div>
-      ) : visible.length === 0 ? (
-        <div className="empty-saved"><div className="empty-emulator-icon">{filter === 'favorites' && !query.trim() ? <Star size={27} /> : <Search size={27} />}</div>
-          <h2>{filter === 'favorites' && !query.trim() ? 'No favorites yet' : 'No games match'}</h2>
-          <p>{filter === 'favorites' && !query.trim() ? 'Tap the star on a game to pin it to the top of your library.' : 'Try another search, or show all games.'}</p>
-          {filtering && <button className="secondary-button" onClick={() => { setQuery(''); setFilter('all') }}>Show all games</button>}
-        </div>
-      ) : (
-        <div className="saved-list">{visible.map((game) => (
-          <article className="saved-row" key={game.id}>
-            <button className="saved-art" onClick={() => onResume(game)} aria-label={`Play ${game.name}`}>
-            <img src={game.screenshot || `${import.meta.env.BASE_URL}logo.png`} alt={game.screenshot ? `${game.name} screenshot` : `Preview unavailable for ${game.name}`} /><span><Gamepad2 size={15} /> PLAY</span>
-            </button>
-            <div className="saved-info"><h2>{game.name}</h2><p>Last played {formatSavedDate(game.playedAt)}</p></div>
-            <div className="saved-date"><span>TIME PLAYED</span><time>{formatPlayTime(playTimes[game.name] ?? 0)}</time></div>
-            <button className={game.favorite ? 'favorite-button active' : 'favorite-button'} onClick={() => void onToggleFavorite(game)} aria-pressed={Boolean(game.favorite)} aria-label={`${game.favorite ? 'Remove from favorites:' : 'Add to favorites:'} ${game.name}`} title={game.favorite ? 'Remove from favorites' : 'Add to favorites'}><Star size={18} fill={game.favorite ? 'currentColor' : 'none'} /></button>
-            <button className="delete-button" onClick={() => setPendingRemoval(game)} aria-label={`Remove ${game.name}`} title="Remove game"><Trash2 size={18} /></button>
-          </article>
-        ))}</div>
-      )}
-      {pendingRemoval && <div className="settings-backdrop" role="presentation" onMouseDown={() => setPendingRemoval(null)}>
-        <section className="settings-modal leave-modal" role="dialog" aria-modal="true" aria-labelledby="remove-title" onMouseDown={(event) => event.stopPropagation()}>
-          <div className="settings-modal-heading"><div><p className="eyebrow">LIBRARY</p><h2 id="remove-title">Remove game?</h2></div><button className="modal-close" onClick={() => setPendingRemoval(null)} aria-label="Cancel"><X size={18} /></button></div>
-          <p>{pendingRemoval.name} will be removed from your library. Its saves and play time are kept and come back if you load the same ROM again.</p>
-          <div className="leave-actions">
-            <button type="button" className="secondary-button" onClick={() => setPendingRemoval(null)} autoFocus>Keep it</button>
-            <button type="button" className="primary-button danger-button" onClick={() => { const { id } = pendingRemoval; setPendingRemoval(null); void onRemove(id) }}><Trash2 size={17} /> Remove</button>
-          </div>
-        </section>
-      </div>}
-    </section>
-  )
 }
 
 export default App
