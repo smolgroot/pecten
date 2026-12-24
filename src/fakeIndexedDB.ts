@@ -1,11 +1,12 @@
-type Faults = { reads?: Error; writes?: Error }
+type Faults = { reads?: Error; writes?: Error; writesTo?: Record<string, Error> }
 type Records = Map<string, unknown>
 type Request = { result: unknown; error: Error | null; onsuccess: (() => void) | null; onerror: (() => void) | null }
 
 /**
  * The part of IndexedDB that Pecten uses, in memory, for tests. Pass the records of the stored saves, or
  * the records of each store by `database/store`, such as `gba-wasm-library/games`. Values are cloned as a
- * database does. While `faults.reads` or `faults.writes` is set, those fail with it.
+ * database does. While `faults.reads` or `faults.writes` is set, those fail with it,
+ * and `faults.writesTo` does the same for the records with those keys.
  *
  * As in a browser, writes reach the records only when their transaction completes, all together, and a
  * transaction with no request left accepts no more. Transactions are not made to wait for each other.
@@ -67,9 +68,10 @@ export function fakeIndexedDB(records: Records | Record<string, Records>, faults
       }
       const write = (key: string, value: unknown) => {
         if (mode === 'readonly') throw new DOMException('The transaction is read-only.', 'ReadOnlyError')
-        if (faults.writes) transaction.error = faults.writes
+        const fault = faults.writes ?? faults.writesTo?.[key]
+        if (fault) transaction.error = fault
         else changes.set(key, value)
-        return request(() => undefined, faults.writes)
+        return request(() => undefined, fault)
       }
       const readFault = () => mode === 'readonly' ? faults.reads : undefined
       return {

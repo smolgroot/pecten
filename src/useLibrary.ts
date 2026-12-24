@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { addRomFiles, type AddRomsProgress } from './addRoms'
 import { hashRom } from './backupStorage'
+import { describeError } from './describeError'
 import { addSavedGameTag, deleteSavedGame, eraseGameProgress, getSavedGames, isRomHash, markSavedGamePlayed, mergeSavedGames, removeSavedGameTag, saveGame, setSavedGameFavorite, updateSavedGameScreenshot, type SavedGame } from './savedGames'
 import { loadPecten, type PectenModule } from './wasmBridge'
+
+/** What became of one game of several. `problem` says why it was not changed. */
+export type GameResult = { id: string; name: string; problem?: string }
+
+export type SeveralProgress = { action: 'delete' | 'tag'; total: number; results: GameResult[]; done: boolean }
 
 /** The ROMs kept on this device, newest first, and every way to change them. Changes reject when the browser refuses them. */
 export type Library = {
@@ -20,6 +26,13 @@ export type Library = {
   markPlayed: (game: SavedGame) => Promise<void>
   /** Deletes a game. When that fails, it stays in the library, even if its progress has been erased. */
   remove: (game: SavedGame, options: { eraseProgress: boolean }) => Promise<void>
+  /** Deletes games one at a time, going on after a failure. `changing` tells how it went. */
+  removeSeveral: (games: SavedGame[], options: { eraseProgress: boolean }) => Promise<GameResult[]>
+  /** Adds a tag to games one at a time, going on after a failure. `changing` tells how it went. */
+  addTagToSeveral: (games: SavedGame[], tag: string) => Promise<GameResult[]>
+  /** The games being changed together, or changed last, until dismissed. Kept here like `adding`. */
+  changing: SeveralProgress | null
+  dismissChanging: () => void
   setFavorite: (id: string, favorite: boolean) => Promise<void>
   addTag: (id: string, tag: string) => Promise<void>
   removeTag: (id: string, tag: string) => Promise<void>
@@ -44,6 +57,7 @@ type LibraryOptions = {
 export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoaded }: LibraryOptions = {}): Library {
   const [games, setGames] = useState<SavedGame[]>([])
   const [adding, setAdding] = useState<AddRomsProgress | null>(null)
+  const [changing, setChanging] = useState<SeveralProgress | null>(null)
   const refresh = useCallback(async () => setGames(await getSavedGames()), [])
 
   // Merging duplicates of earlier versions gives entries a new id, while the page may still hold the old one.
@@ -92,7 +106,32 @@ export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoad
     await refresh()
   }, [refresh])
 
-  const remove = useCallback(async ({ id: shownId, name, rom }: SavedGame, { eraseProgress }: { eraseProgress: boolean }) => {
+  const changeSeveral = useCallback(async (action: SeveralProgress['action'], games: SavedGame[], change: (game: SavedGame) => Promise<void>) => {
+    const total = games.length
+    let results: GameResult[] = []
+    setChanging({ action, total, results, done: false })
+    for (const game of games) {
+      const result: GameResult = { id: game.id, name: game.name }
+      try {
+        await change(game)
+      } catch (error) {
+        result.problem = describeError(error).message || 'unknown error'
+      }
+      results = [...results, result]
+      setChanging({ action, total, results, done: false })
+    }
+    try {
+      // Only once, because it reads every ROM of the library.
+      await refresh()
+    } finally {
+      setChanging({ action, total, results, done: true })
+    }
+    return results
+  }, [refresh])
+
+  const dismissChanging = useCallback(() => setChanging(null), [])
+
+  const deleteGame = useCallback(async ({ id: shownId, name, rom }: SavedGame, { eraseProgress }: { eraseProgress: boolean }) => {
     // The names of the entries decide whether their play time goes, so they must not change meanwhile.
     if (eraseProgress) await merging.current
     const romHash = isRomHash(shownId) ? shownId : await hashRom(new Uint8Array(rom))
@@ -101,8 +140,16 @@ export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoad
       if (eraseProgress) await eraseGameProgress(currentId(shownId), name, romHash)
       await deleteSavedGame(currentId(shownId))
     })
+  }, [withGameClosed])
+
+  const remove = useCallback(async (game: SavedGame, options: { eraseProgress: boolean }) => {
+    await deleteGame(game, options)
     await refresh()
-  }, [refresh, withGameClosed])
+  }, [deleteGame, refresh])
+
+  const removeSeveral = useCallback((games: SavedGame[], options: { eraseProgress: boolean }) => (
+    changeSeveral('delete', games, (game) => deleteGame(game, options))
+  ), [changeSeveral, deleteGame])
 
   const setFavorite = useCallback(async (id: string, favorite: boolean) => {
     await setSavedGameFavorite(currentId(id), favorite)
@@ -113,6 +160,10 @@ export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoad
     await addSavedGameTag(currentId(id), tag)
     await refresh()
   }, [refresh])
+
+  const addTagToSeveral = useCallback((games: SavedGame[], tag: string) => (
+    changeSeveral('tag', games, (game) => addSavedGameTag(currentId(game.id), tag))
+  ), [changeSeveral])
 
   const removeTag = useCallback(async (id: string, tag: string) => {
     await removeSavedGameTag(currentId(id), tag)
@@ -126,5 +177,5 @@ export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoad
     await refresh()
   }, [refresh])
 
-  return useMemo(() => ({ games, find, add, addFiles, adding, dismissAdding, markPlayed, remove, setFavorite, addTag, removeTag, updateScreenshot }), [games, find, add, addFiles, adding, dismissAdding, markPlayed, remove, setFavorite, addTag, removeTag, updateScreenshot])
+  return useMemo(() => ({ games, find, add, addFiles, adding, dismissAdding, markPlayed, remove, removeSeveral, addTagToSeveral, changing, dismissChanging, setFavorite, addTag, removeTag, updateScreenshot }), [games, find, add, addFiles, adding, dismissAdding, markPlayed, remove, removeSeveral, addTagToSeveral, changing, dismissChanging, setFavorite, addTag, removeTag, updateScreenshot])
 }
