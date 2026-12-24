@@ -21,15 +21,24 @@ let root: Root
 const onPlay = vi.fn<(game: SavedGame) => void>()
 const onError = vi.fn<(message: string) => void>()
 
+/** Accepts files that start with the letter R, for ROM. Throws a string, as the core does. */
+const core = {
+  inspect_rom: (rom: Uint8Array) => {
+    if (rom[0] !== 'R'.charCodeAt(0)) throw 'invalid Nintendo logo field'
+    return 'ROM'
+  },
+}
+const loadCore = async () => core
+
 function Page() {
-  return <LibraryPage library={useLibrary()} onPlay={onPlay} onError={onError} />
+  return <LibraryPage library={useLibrary(loadCore)} onPlay={onPlay} onError={onError} />
 }
 
 /** A made-up ROM hash for each name, so that every game is a ROM of its own. */
 const romHash = (name: string) => Array.from(name, (letter) => letter.charCodeAt(0).toString(16)).join('').padEnd(64, '0')
 
 function store(name: string, details: Partial<SavedGame> = {}) {
-  records.set(romHash(name), { id: romHash(name), name, playedAt: 0, screenshot: SCREENSHOT, rom: new ArrayBuffer(4), ...details })
+  records.set(romHash(name), { id: romHash(name), name, playedAt: 1, screenshot: SCREENSHOT, rom: new ArrayBuffer(4), ...details })
 }
 
 /** Waits for the page to show the result of a database request. */
@@ -168,7 +177,7 @@ describe('layout', () => {
     expect(shown()).toEqual(['Alpha'])
     click('All 3')
 
-    change(container.querySelector('input')!, 'GAM')
+    change(container.querySelector<HTMLInputElement>('input[type="search"]')!, 'GAM')
     expect(shown()).toEqual(['Gamma'])
   })
 })
@@ -205,5 +214,104 @@ describe('deleting from the menu', () => {
     click('Delete')
     await eventually(() => expect(onError).toHaveBeenCalledExactlyOnceWith('Could not delete the game: disk full'))
     expect(shown()).toEqual(['Alpha', 'Beta'])
+  })
+})
+
+describe('adding ROMs', () => {
+  const report = () => container.querySelector('[role="status"]')!.textContent
+  const reported = () => [...container.querySelectorAll('[role="status"] li')].map((item) => item.textContent)
+  const stored = () => [...records.values()] as SavedGame[]
+
+  /** A file with this text; `onRead` runs when the page reads it. */
+  function file(name: string, text: string, onRead = () => {}) {
+    return { name, size: text.length, arrayBuffer: async () => { onRead(); return new TextEncoder().encode(text).slice().buffer } }
+  }
+
+  async function addRoms(...files: ReturnType<typeof file>[]) {
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!
+    Object.defineProperty(input, 'files', { value: files, configurable: true })
+    act(() => { input.dispatchEvent(new Event('change', { bubbles: true })) })
+    await eventually(() => expect(control('Dismiss')).toBeDefined())
+  }
+
+  it('is offered by the empty library, and takes several files', async () => {
+    await open()
+    const picker = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {})
+    click('Add ROMs')
+    expect(picker).toHaveBeenCalledOnce()
+    expect(picker.mock.contexts[0]).toHaveProperty('multiple', true)
+    picker.mockRestore()
+  })
+
+  it('adds every valid ROM without starting it, after the games already played', async () => {
+    store('Played')
+    await open()
+    await addRoms(file('Beta (Europe).gba', 'R beta'), file('Alpha.BIN', 'R alpha'))
+    expect(shown()).toEqual(['Played', 'Alpha', 'Beta (Europe)'])
+    expect(report()).toContain('2 games added')
+    expect(onPlay).not.toHaveBeenCalled()
+    const card = [...container.querySelectorAll('article')][1]
+    expect(card.textContent).toContain('Not played yet')
+    click('List')
+    expect(card.textContent).not.toContain('Last played')
+    click('Dismiss')
+    expect(report()).toBe('')
+  })
+
+  it('tells a game that was only just started from one never started', async () => {
+    store('Started')
+    await open()
+    expect(container.textContent).toContain('< 1 min')
+    expect(container.textContent).not.toContain('Not played yet')
+  })
+
+  it('shows the play time that returns with a game that was deleted', async () => {
+    localStorage.setItem('pecten.playTime', JSON.stringify({ Back: 120_000 }))
+    await open()
+    await addRoms(file('Back.gba', 'R back'))
+    expect(container.textContent).toContain('2 min')
+    expect(container.textContent).not.toContain('Not played yet')
+  })
+
+  it('names the files that are not valid ROMs, with the reason, and adds the others', async () => {
+    await open()
+    const unreadable = file('Gone.gba', '', () => { throw new Error('file not found') })
+    await addRoms(file('Notes.gba', 'text'), unreadable, file('Alpha.gba', 'R alpha'))
+    expect(shown()).toEqual(['Alpha'])
+    expect(report()).toContain('1 game added')
+    expect(reported()).toEqual(['Notes.gba: not a valid ROM (invalid Nintendo logo field)', 'Gone.gba: file not found'])
+  })
+
+  it('leaves a ROM that is already there as it is, and says so', async () => {
+    await open()
+    await addRoms(file('Alpha.gba', 'R alpha'))
+    click('Add to favorites: Alpha')
+    await eventually(() => expect(stored()[0].favorite).toBe(true))
+    const before = structuredClone(stored())
+
+    await addRoms(file('Alpha.gba', 'R alpha'), file('Renamed.gba', 'R alpha'), file('Beta.gba', 'R beta'), file('Beta copy.gba', 'R beta'))
+    expect(shown()).toEqual(['Alpha', 'Beta'])
+    expect(stored()[0]).toEqual(before[0])
+    expect(reported()).toEqual(['Alpha.gba: already in your library', 'Renamed.gba: already in your library as Alpha', 'Beta copy.gba: already in your library as Beta'])
+  })
+
+  it('recognizes a ROM that an earlier version stored under another id', async () => {
+    records.set('old', { id: 'old', name: 'Old', playedAt: 5, screenshot: '', rom: new TextEncoder().encode('R old').slice().buffer })
+    await open()
+    await addRoms(file('New.gba', 'R old'))
+    expect(stored()).toMatchObject([{ name: 'Old', playedAt: 5 }])
+    expect(reported()).toEqual(['New.gba: already in your library as Old'])
+  })
+
+  it('stores each ROM before it reads the next, and keeps them when storage runs out', async () => {
+    await open()
+    const full = () => {
+      expect(stored().map((game) => game.name)).toEqual(['Alpha'])
+      faults.writes = new DOMException('', 'QuotaExceededError')
+    }
+    await addRoms(file('Alpha.gba', 'R alpha'), file('Beta.gba', 'R beta', full), file('Gamma.gba', 'R gamma'))
+    expect(shown()).toEqual(['Alpha'])
+    expect(report()).toContain('1 game added')
+    expect(reported()).toEqual(['Beta.gba: the browser has no storage space left for it', 'Gamma.gba: the browser has no storage space left for it'])
   })
 })

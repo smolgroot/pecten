@@ -67,8 +67,8 @@ export type ShowcaseItem = {
 }
 
 /**
- * Every game in the library, newest first and one cover per game, followed by the featured cartridges never
- * played here. Expects `games` newest first, as `getSavedGames` returns them.
+ * Every game in the library, last played first and one cover per game, followed by the featured cartridges
+ * that are not in it. Expects `games` newest first, as `getSavedGames` returns them.
  */
 export function buildShowcase(featured: FeaturedGame[], games: SavedGame[]): ShowcaseItem[] {
   const featuredByTitle = new Map(featured.flatMap((game) => game.aliases.map((alias) => [normalizeGameTitle(alias), game] as const)))

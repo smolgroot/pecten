@@ -69,6 +69,12 @@ main { width: 100%; flex: 1; }
 .saved-heading { display: flex; align-items: end; justify-content: space-between; padding-bottom: 27px; border-bottom: 1px solid #393c34; }
 .saved-heading h1, .emulator-heading h1 { margin: 16px 0 12px; font: 17px/1.8 var(--pixel); }
 .saved-heading > div > p:last-child { margin: 0; color: #9da195; font-size: 13px; }
+/* Adding ROMs: the button beside the title, and the report below it. */
+.saved-heading > .secondary-button { flex: none; margin: 0 24px 0 auto; }
+.empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+.add-report { display: flex; align-items: start; justify-content: space-between; gap: 16px; margin-top: 18px; padding: 14px 16px; border: 1px solid #554763; background: #29242f; color: #c9ccc2; font-size: 13px; line-height: 1.7; }
+.add-report > div { min-width: 0; }
+.add-report ul { max-height: 240px; overflow: auto; margin: 6px 0 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 .library-count { color: var(--violet-light); font: 30px var(--mono); }
 .library-count small { display: block; margin-top: 4px; color: #818779; text-align: right; font-size: 9px; }
 /* My Library: the same cards as tiles in the grid and as rows in the list. */
@@ -88,6 +94,8 @@ main { width: 100%; flex: 1; }
 .game-grid .game-card h2 { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .game-grid .game-action { align-self: start; }
 .game-list .game-card h2 { align-self: end; }
+/* Without a last-played line below it, the title stands beside the middle of the cover. */
+.game-list .game-card:not(:has(.game-last-played)) h2 { grid-row: 1 / 3; align-self: center; }
 .game-card p { margin: 0; color: #8d9386; font: 11px var(--mono); }
 .game-play-time { grid-area: time; display: flex; align-items: center; gap: 6px; }
 .game-card .game-last-played { grid-area: played; align-self: start; font: 12px 'Manrope', sans-serif; }
@@ -135,7 +143,7 @@ main { width: 100%; flex: 1; }
 .emulation-notice strong { color: #e1c8fa; font: 14px var(--pixel); }
 .emulation-notice span { max-width: 460px; color: #c0c3b9; font: 12px/1.7 var(--mono); overflow-wrap: anywhere; }
 .paused-notice { border: 0; cursor: pointer; background: #11130fcc; }
-.secondary-button:disabled { opacity: .45; cursor: not-allowed; }
+.primary-button:disabled, .secondary-button:disabled { opacity: .45; cursor: not-allowed; }
 .secondary-button:disabled:hover { border-color: #4a4e43; color: #e2e3dc; }
 .secondary-button[aria-pressed="true"] { border-color: var(--violet); color: var(--violet-light); background: #29242f; }
 .touch-controls { display: grid; gap: 18px; overflow: clip; padding: 16px 18px 24px; background: var(--touch-bg); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
@@ -285,6 +293,7 @@ kbd { min-width: 29px; padding: 6px; border: 1px solid #4b4f45; color: #d1d4ca; 
   .saved-page { padding: 44px 0 60px; }
   .saved-heading h1, .emulator-heading h1 { font-size: 12px; }
   .saved-heading > div > p:last-child { max-width: 240px; font-size: 11px; line-height: 1.6; }
+  .saved-heading > .secondary-button { margin: 0 14px 0 10px; padding-inline: 10px; }
   .library-count { font-size: 24px; }
   .game-grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 24px 14px; padding-top: 18px; }
   .game-list .game-card { grid-template: "cover title favorite menu" auto "cover played favorite menu" auto "cover time favorite menu" auto / 64px minmax(0, 1fr) auto auto; column-gap: 8px; }

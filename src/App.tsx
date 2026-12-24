@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Ch
 import { ArrowDownToLine, ArrowLeft, Blend, BookOpen, ChevronRight, Clock, CodeXml, Download, Feather, Gamepad2, Grid3x3, HardDrive, House, Info, Maximize, Menu, Minimize, Palette, Pause, Play, Rabbit, Rocket, Save, Settings, Square, Upload, Turtle, VibrateOff, Volume2, VolumeX, X, Zap, type LucideProps } from 'lucide-react'
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { loadPecten, type PectenEmulator } from './wasmBridge'
-import type { SavedGame } from './savedGames'
+import { gameNameFromFile, type SavedGame } from './savedGames'
 import { useLibrary } from './useLibrary'
 import { LibraryPage } from './LibraryPage'
 import { GameBoxArt } from './GameBoxArt'
@@ -365,7 +365,7 @@ function App() {
     try {
       const rom = new Uint8Array(await file.arrayBuffer())
       romSize = rom.byteLength
-      const name = file.name.replace(/\.(gba|bin)$/i, '')
+      const name = gameNameFromFile(file.name)
       stage = 'validating and executing ROM'
       setRomLoadLog(null)
       const pixels = await executeRom(rom, name, { resume: true })
@@ -463,6 +463,7 @@ function App() {
 }
 
 function HomePage({ savedGames, onLoad, onResume, onQuickStart }: { savedGames: SavedGame[]; onLoad: () => void; onResume: (game: SavedGame) => void; onQuickStart: (item: ShowcaseItem) => void }) {
+  const recent = savedGames.flatMap((game) => game.playedAt === undefined ? [] : [{ game, playedAt: game.playedAt }]).slice(0, 3)
   return (
     <div className="home-page">
       <section className="hero-section">
@@ -486,14 +487,14 @@ function HomePage({ savedGames, onLoad, onResume, onQuickStart }: { savedGames: 
       </section>
       <section className="library-strip">
         <div className="section-heading"><div><p className="eyebrow">MY LIBRARY</p><h2>Recently played</h2></div><Link to="/library" className="text-link">View library <ChevronRight size={16} /></Link></div>
-        {savedGames.length ? (
-          <div className="recent-grid">{savedGames.slice(0, 3).map((game) => (
+        {recent.length ? (
+          <div className="recent-grid">{recent.map(({ game, playedAt }) => (
             <button className="recent-game" key={game.id} onClick={() => onResume(game)}>
               <GameBoxArt key={game.name} name={game.name} fallback={game.screenshot} alt={`${game.name} artwork`} />
-              <span><strong>{game.name}</strong><small>{formatSavedDate(game.playedAt)}</small></span><ChevronRight size={17} />
+              <span><strong>{game.name}</strong><small>{formatSavedDate(playedAt)}</small></span><ChevronRight size={17} />
             </button>
           ))}</div>
-        ) : <div className="empty-library"><Gamepad2 size={20} /><span>Your library is ready for its first game.</span></div>}
+        ) : <div className="empty-library"><Gamepad2 size={20} /><span>{savedGames.length ? 'Games you start will appear here.' : 'Your library is ready for its first game.'}</span></div>}
       </section>
     </div>
   )

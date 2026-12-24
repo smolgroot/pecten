@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { addRomFiles, type AddRomsProgress } from './addRoms'
 import { deleteSavedGame, getSavedGames, markSavedGamePlayed, mergeSavedGames, saveGame, setSavedGameFavorite, updateSavedGameScreenshot, type SavedGame } from './savedGames'
+import { loadPecten, type PectenModule } from './wasmBridge'
 
 /** The ROMs kept on this device, newest first, and every way to change them. Changes reject when the browser refuses them. */
 export type Library = {
   games: SavedGame[]
   /** Adds a ROM that is being started, or updates its entry when the library already has it. */
   add: (game: { name: string; rom: Uint8Array; screenshot: string }) => Promise<void>
+  /** Adds ROMs from files without starting them, one at a time. `adding` tells how it went. */
+  addFiles: (files: File[]) => Promise<void>
+  /** The files being added, or added last, until dismissed. Kept here so that it survives leaving the page. */
+  adding: AddRomsProgress | null
+  dismissAdding: () => void
   /** Records that a game of the library was started. */
   markPlayed: (game: SavedGame) => Promise<void>
   remove: (id: string) => Promise<void>
@@ -14,8 +21,10 @@ export type Library = {
   updateScreenshot: (romHash: string, screenshot: string) => Promise<void>
 }
 
-export function useLibrary(): Library {
+/** `loadCore` provides the core that checks the ROMs being added. */
+export function useLibrary(loadCore: () => Promise<Pick<PectenModule, 'inspect_rom'>> = loadPecten): Library {
   const [games, setGames] = useState<SavedGame[]>([])
+  const [adding, setAdding] = useState<AddRomsProgress | null>(null)
   const refresh = useCallback(async () => setGames(await getSavedGames()), [])
 
   // Merging duplicates of earlier versions gives entries a new id, while the page may still hold the old one.
@@ -42,6 +51,21 @@ export function useLibrary(): Library {
     await refresh()
   }, [refresh])
 
+  const addFiles = useCallback(async (files: File[]) => {
+    setAdding({ total: files.length, results: [], done: false })
+    // Until then, a ROM may be stored under an id that is not its hash, and would be added twice.
+    await merging.current
+    const results = await addRomFiles(files, loadCore, (results) => setAdding({ total: files.length, results, done: false }))
+    try {
+      // Only once, because it reads every ROM of the library.
+      await refresh()
+    } finally {
+      setAdding({ total: files.length, results, done: true })
+    }
+  }, [loadCore, refresh])
+
+  const dismissAdding = useCallback(() => setAdding(null), [])
+
   const markPlayed = useCallback(async ({ id, name }: SavedGame) => {
     await markSavedGamePlayed(currentId(id), name)
     await refresh()
@@ -64,5 +88,5 @@ export function useLibrary(): Library {
     await refresh()
   }, [refresh])
 
-  return useMemo(() => ({ games, add, markPlayed, remove, setFavorite, updateScreenshot }), [games, add, markPlayed, remove, setFavorite, updateScreenshot])
+  return useMemo(() => ({ games, add, addFiles, adding, dismissAdding, markPlayed, remove, setFavorite, updateScreenshot }), [games, add, addFiles, adding, dismissAdding, markPlayed, remove, setFavorite, updateScreenshot])
 }

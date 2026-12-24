@@ -73,3 +73,14 @@ it.each([
   expect(playedAt['Long ago']).toBeGreaterThanOrEqual(before)
   expect(playedAt.Recent).toBe(2000)
 })
+
+it('does not list a game that was never started as recently played on the home page', async () => {
+  games.set('3', { id: '3', name: 'Never started', screenshot: '', rom: new Uint8Array([3]).buffer } as never)
+  window.history.replaceState(null, '', '/')
+  await act(async () => root.render(<BrowserRouter><App /></BrowserRouter>))
+  await settle()
+  expect([...container.querySelectorAll('.recent-game strong')].map((name) => name.textContent)).toEqual(['Recent', 'Long ago'])
+
+  const covers = [...container.querySelectorAll<HTMLElement>('[role="option"]')]
+  expect(covers.slice(0, 3).map((cover) => cover.getAttribute('aria-label'))).toEqual(['Recent, in your library', 'Long ago, in your library', 'Never started, in your library'])
+})
