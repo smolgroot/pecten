@@ -6,6 +6,10 @@ import { muiTheme } from './muiTheme'
 import './index.css'
 import './App.css'
 import App from './App.tsx'
+import { keepSeenCovers } from './coverCache'
+
+// Only the production build has a service worker to serve them.
+if (import.meta.env.PROD && 'caches' in window) keepSeenCovers()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
