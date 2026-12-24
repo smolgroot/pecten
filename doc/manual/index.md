@@ -28,19 +28,28 @@ Scroll the covers by dragging, swiping, using the horizontal scroll wheel or tra
 
 ## Your library
 
-**Saved games** in the header opens the library: every ROM you have loaded, with a screenshot and the last time you played it. Click a game's picture to play it.
+**My Library** in the header opens your games: every ROM you have loaded, shown as a grid of covers. Click a cover to play the game.
 
-![The Saved games library](./images/library-desktop.webp)
+![My Library as a grid of covers](./images/library-desktop.webp)
 
-- **Star** a game to make it a favorite. Favorites stay at the top of the list, and the **Favorites** tab shows only them.
+- The **star** on a cover makes the game a favorite. Favorites stay at the top, and the **Favorites** tab shows only them.
 - **Search** by name, and **sort** by recently played, name, or most played.
-- The **bin icon** removes a game after you confirm.
-- Each row shows the **time played**. The same figure appears in the game's **Details** (the side card on the play screen). It counts only while the game runs: not while paused, in a background tab, or after an error.
+- The **⋯** button under a cover opens the menu of the game. **Delete** removes the game after you confirm.
+- Each game shows the **time played**. The same figure appears in the game's **Details** (the side card on the play screen). It counts only while the game runs: not while paused, in a background tab, or after an error.
+- The two buttons at the end of the toolbar switch between the **grid** and a compact **list**, which also shows when each game was last played. Your choice is remembered on this device.
 
-The picture of a game is updated each time the game saves or you save a state, so it shows where you left off.
+![My Library as a list](./images/library-list.webp)
+
+On a phone, the same controls work by touch:
+
+![My Library on a phone](./images/library-mobile.webp)
+
+A cover is the game's box art when Pecten finds it by the name of the ROM file. Otherwise it is a picture of your game, or its title when there is no picture yet.
+
+The picture is updated each time the game saves or you save a state, so it shows where you left off.
 
 ::: warning
-Removing a game from the library deletes the ROM copy, not its saves or its play time. If you load the same ROM again, its save and save states come back, because they are tied to the ROM contents (see [Saved Games](./saves.md)).
+Deleting a game from the library deletes the ROM copy, not its saves or its play time. If you load the same ROM again, its save and save states come back, because they are tied to the ROM contents (see [Saved Games](./saves.md)).
 :::
 
 ## Install as an app

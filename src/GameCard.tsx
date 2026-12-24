@@ -1,0 +1,49 @@
+import { useRef, useState } from 'react'
+import { Clock, Ellipsis, Gamepad2, Star, Trash2 } from 'lucide-react'
+import ListItemIcon from '@mui/material/ListItemIcon'
+import Menu from '@mui/material/Menu'
+import MenuItem from '@mui/material/MenuItem'
+import { displayGameTitle } from './featuredGames'
+import { formatSavedDate } from './formatSavedDate'
+import { GameBoxArt } from './GameBoxArt'
+import { formatPlayTime } from './playStats'
+import type { SavedGame } from './savedGames'
+
+/** One game of My Library. The layout of the list around it decides whether it looks like a tile or a row. */
+export function GameCard({ game, playTime, showLastPlayed, onPlay, onToggleFavorite, onDelete }: { game: SavedGame; playTime: number; showLastPlayed: boolean; onPlay: () => void; onToggleFavorite: () => void; onDelete: () => void }) {
+  return (
+    <article className="game-card">
+      <button className="game-cover" onClick={onPlay} aria-label={`Play ${game.name}`}>
+        <GameBoxArt key={game.name} name={game.name} fallback={game.screenshot} alt="" placeholder={<strong>{displayGameTitle(game.name)}</strong>} />
+        <span><Gamepad2 size={15} /> PLAY</span>
+      </button>
+      <button className={game.favorite ? 'game-action favorite-button active' : 'game-action favorite-button'} onClick={onToggleFavorite} aria-pressed={Boolean(game.favorite)} aria-label={`${game.favorite ? 'Remove from favorites:' : 'Add to favorites:'} ${game.name}`} title={game.favorite ? 'Remove from favorites' : 'Add to favorites'}><Star size={18} fill={game.favorite ? 'currentColor' : 'none'} /></button>
+      <h2 title={game.name}>{game.name}</h2>
+      <GameMenu name={game.name} onDelete={onDelete} />
+      {showLastPlayed && <p className="game-last-played">Last played {formatSavedDate(game.playedAt)}</p>}
+      <p className="game-play-time"><Clock size={12} role="img" aria-label="Time played" aria-hidden={false} /> {formatPlayTime(playTime)}</p>
+    </article>
+  )
+}
+
+function GameMenu({ name, onDelete }: { name: string; onDelete: () => void }) {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
+  // Run once the menu has closed: it gives the focus back to its button, which a dialog then takes.
+  const chosen = useRef<(() => void) | null>(null)
+  const choose = (action: () => void) => {
+    chosen.current = action
+    setAnchor(null)
+  }
+  const runChosen = () => {
+    chosen.current?.()
+    chosen.current = null
+  }
+  return (
+    <>
+      <button className="game-action" onClick={(event) => setAnchor(event.currentTarget)} aria-haspopup="menu" aria-expanded={Boolean(anchor)} aria-label={`Options for ${name}`} title="Options"><Ellipsis size={18} /></button>
+      <Menu anchorEl={anchor} open={Boolean(anchor)} onClose={() => setAnchor(null)} transitionDuration={0} disableScrollLock slotProps={{ paper: { sx: { border: '1px solid', borderColor: 'divider', backgroundImage: 'none' } }, list: { 'aria-label': `Options for ${name}` }, transition: { onExited: runChosen } }}>
+        <MenuItem dense onClick={() => choose(onDelete)}><ListItemIcon><Trash2 size={16} /></ListItemIcon>Delete</MenuItem>
+      </Menu>
+    </>
+  )
+}
