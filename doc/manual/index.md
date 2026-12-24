@@ -63,6 +63,8 @@ If the game is still loaded, deleting it closes it. If something cannot be delet
 
 ::: warning
 Erasing cannot be undone. The option is off each time you delete a game. [Download the save](./saves.md#export-a-save) first if you might want it back.
+
+Close other tabs that have the same game open before you erase its saves. A game that still runs in another tab stores its save again.
 :::
 
 ### Tags
