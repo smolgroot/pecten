@@ -1,7 +1,7 @@
 import { act, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { hashRom, storeBackup, storeState } from './backupStorage'
 import { fakeIndexedDB } from './fakeIndexedDB'
@@ -66,7 +66,7 @@ let callsAfterFree: string[]
 let games: Map<string, unknown>
 let backups: Map<string, unknown>
 let states: Map<string, unknown>
-let faults: { writes?: Error }
+let faults: { reads?: Error; writes?: Error }
 /** While set, opening the save database waits for it, which keeps a read or write in progress. */
 let held: Promise<void> | null
 let container: HTMLDivElement
@@ -200,6 +200,68 @@ it('tries again to store a save that the browser refused, and keeps the game whi
   expect(storedSave(hashes.played)).toEqual([7])
   expect(games.size).toBe(1)
   await expectClosed()
+})
+
+describe('a game that was started without its stored save', () => {
+  const button = (label: string) => () => [...document.querySelectorAll('button')].find((element) => element.textContent?.trim() === label)
+  async function playWithoutSave() {
+    faults.reads = new Error('storage is busy')
+    await play()
+    await click(button('Start without the save'))
+    faults.reads = undefined
+    expect(window.location.pathname).toBe('/play')
+  }
+
+  it('is not deleted while the player has to decide about its new save, unless its saves go too', async () => {
+    await playWithoutSave()
+    game().save(7)
+    await openLibrary()
+    await deleteGame({ erase: false })
+    expect(text()).toContain('Could not delete the game: Played has a new save that is not stored. Go back to the game and choose whether it replaces the stored save, or also delete its saves.')
+    expect(games.size).toBe(2)
+    expect(game().isFreed()).toBe(false)
+    expect(storedSave(hashes.played)).toEqual([5])
+
+    await deleteGame({ erase: true })
+    expect([...games.keys()]).toEqual([hashes.other])
+    expect(storedSave(hashes.played)).toBeUndefined()
+    await expectClosed()
+  })
+
+  it('can be deleted once the player has replaced the stored save', async () => {
+    await playWithoutSave()
+    game().save(7)
+    await openLibrary()
+    await deleteGame({ erase: false })
+    await click(() => container.querySelector<HTMLElement>('.header-load'))
+    await click(button('Replace it with the new save'))
+    await openLibrary()
+    await deleteGame({ erase: false })
+    expect([...games.keys()]).toEqual([hashes.other])
+    expect(storedSave(hashes.played)).toEqual([7])
+  })
+
+  it('can be deleted once the player has kept the stored save', async () => {
+    await playWithoutSave()
+    game().save(7)
+    await openLibrary()
+    await deleteGame({ erase: false })
+    await click(() => container.querySelector<HTMLElement>('.header-load'))
+    await click(button('Keep the old save'))
+    await openLibrary()
+    await deleteGame({ erase: false })
+    expect([...games.keys()]).toEqual([hashes.other])
+    expect(storedSave(hashes.played)).toEqual([5])
+  })
+
+  it('can be deleted when it has not saved', async () => {
+    await playWithoutSave()
+    await openLibrary()
+    await deleteGame({ erase: false })
+    expect([...games.keys()]).toEqual([hashes.other])
+    expect(storedSave(hashes.played)).toEqual([5])
+    await expectClosed()
+  })
 })
 
 it('discards what a loaded game has not stored yet when its progress is erased', async () => {

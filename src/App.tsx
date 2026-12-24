@@ -248,6 +248,8 @@ function App() {
         }
         // Another game may have replaced it in the meantime.
         if (activeGameRef.current === game) {
+          // Closing the game would lose a new save that the player still has to decide about.
+          if (game.saves.getPhase() === 'asking') throw new Error(`${game.name} has a new save that is not stored. Go back to the game and choose whether it replaces the stored save, or also delete its saves.`)
           saveTrackerRef.current?.close()
           retiredEmulatorsRef.current.push(game.emulator)
           emulatorRef.current = null
