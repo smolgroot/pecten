@@ -1,0 +1,209 @@
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fakeIndexedDB } from './fakeIndexedDB'
+import { LibraryPage } from './LibraryPage'
+import type { SavedGame } from './savedGames'
+import { useLibrary } from './useLibrary'
+
+declare global {
+  var IS_REACT_ACT_ENVIRONMENT: boolean
+}
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+const SCREENSHOT = 'data:image/png;base64,AAAA'
+
+let records: Map<string, unknown>
+let faults: { reads?: Error; writes?: Error }
+let container: HTMLDivElement
+let root: Root
+const onPlay = vi.fn<(game: SavedGame) => void>()
+const onError = vi.fn<(message: string) => void>()
+
+function Page() {
+  return <LibraryPage library={useLibrary()} onPlay={onPlay} onError={onError} />
+}
+
+/** A made-up ROM hash for each name, so that every game is a ROM of its own. */
+const romHash = (name: string) => Array.from(name, (letter) => letter.charCodeAt(0).toString(16)).join('').padEnd(64, '0')
+
+function store(name: string, details: Partial<SavedGame> = {}) {
+  records.set(romHash(name), { id: romHash(name), name, playedAt: 0, screenshot: SCREENSHOT, rom: new ArrayBuffer(4), ...details })
+}
+
+/** Waits for the page to show the result of a database request. */
+const eventually = (check: () => void) => vi.waitFor(async () => {
+  await act(async () => {})
+  check()
+})
+
+async function open() {
+  root = createRoot(container)
+  act(() => root.render(<MemoryRouter><Page /></MemoryRouter>))
+  await eventually(() => expect(shown()).toHaveLength(records.size))
+}
+
+function close() {
+  act(() => root.unmount())
+}
+
+/** A visible control by its accessible name. Menus and dialogs may sit outside the page. */
+function control(name: string) {
+  const found = [...document.querySelectorAll<HTMLElement>('button, [role="menuitem"]')]
+    .find((element) => (element.getAttribute('aria-label') ?? element.textContent?.trim()) === name)
+  if (!found) throw new Error(`No control named "${name}"`)
+  return found
+}
+
+const click = (name: string) => act(() => control(name).click())
+const shown = () => [...container.querySelectorAll('article h2')].map((title) => title.textContent)
+const cover = (name: string) => control(`Play ${name}`)
+const coverImage = (name: string) => cover(name).querySelector('img')
+const failCover = (name: string) => act(() => { coverImage(name)!.dispatchEvent(new Event('error')) })
+
+function change(element: HTMLInputElement | HTMLSelectElement, value: string) {
+  act(() => {
+    // Past React's own setter, so that it sees a change.
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value')!.set!.call(element, value)
+    element.dispatchEvent(new Event(element instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }))
+  })
+}
+
+beforeEach(() => {
+  records = new Map()
+  faults = {}
+  vi.stubGlobal('indexedDB', fakeIndexedDB({ 'gba-wasm-library/games': records }, faults))
+  localStorage.clear()
+  onPlay.mockClear()
+  onError.mockClear()
+  container = document.body.appendChild(document.createElement('div'))
+})
+
+afterEach(() => {
+  close()
+  container.remove()
+  vi.unstubAllGlobals()
+})
+
+describe('covers', () => {
+  it('tries the bundled box art, libretro, and the screenshot, then shows the title', async () => {
+    store('Golden Sun (Europe)')
+    await open()
+    expect(coverImage('Golden Sun (Europe)')!.getAttribute('src')).toBe('/boxart/golden-sun.webp')
+    failCover('Golden Sun (Europe)')
+    expect(coverImage('Golden Sun (Europe)')!.getAttribute('src')).toBe('https://thumbnails.libretro.com/Nintendo%20-%20Game%20Boy%20Advance/Named_Boxarts/Golden%20Sun%20(Europe).png')
+    failCover('Golden Sun (Europe)')
+    expect(coverImage('Golden Sun (Europe)')!.getAttribute('src')).toBe(SCREENSHOT)
+    failCover('Golden Sun (Europe)')
+    expect(coverImage('Golden Sun (Europe)')).toBeNull()
+    expect(cover('Golden Sun (Europe)').textContent).toContain('Golden Sun')
+  })
+
+  it('shows the title at once when a game without box art has no screenshot', async () => {
+    store('Homebrew', { screenshot: '' })
+    await open()
+    failCover('Homebrew')
+    expect(coverImage('Homebrew')).toBeNull()
+    expect(cover('Homebrew').textContent).toContain('Homebrew')
+  })
+
+  it('starts the game when clicked', async () => {
+    store('Homebrew')
+    await open()
+    click('Play Homebrew')
+    expect(onPlay).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: romHash('Homebrew') }))
+  })
+})
+
+describe('layout', () => {
+  const pressed = (name: string) => control(name).getAttribute('aria-pressed')
+
+  it('is a grid until the player chooses the list, and remembers the choice', async () => {
+    store('Homebrew', { playedAt: Date.UTC(2026, 0, 2) })
+    await open()
+    expect([pressed('Grid'), pressed('List')]).toEqual(['true', 'false'])
+    expect(container.textContent).not.toContain('Last played')
+    click('List')
+    expect([pressed('Grid'), pressed('List')]).toEqual(['false', 'true'])
+    expect(container.textContent).toContain('Last played')
+
+    close()
+    await open()
+    expect(pressed('List')).toBe('true')
+    click('Grid')
+    close()
+    await open()
+    expect(pressed('Grid')).toBe('true')
+  })
+
+  it('still switches when the browser refuses to remember it', async () => {
+    store('Homebrew')
+    await open()
+    vi.stubGlobal('localStorage', { setItem: () => { throw new Error('denied') } })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    click('List')
+    expect(pressed('List')).toBe('true')
+    warn.mockRestore()
+  })
+
+  it.each(['Grid', 'List'])('searches, sorts, and filters favorites in the %s', async (layout) => {
+    localStorage.setItem('pecten.playTime', JSON.stringify({ Beta: 120_000, Gamma: 60_000 }))
+    store('Alpha', { playedAt: 1 })
+    store('Beta', { playedAt: 2 })
+    store('Gamma', { playedAt: 3 })
+    await open()
+    click(layout)
+    expect(shown()).toEqual(['Gamma', 'Beta', 'Alpha'])
+
+    const sort = container.querySelector('select')!
+    change(sort, 'name')
+    expect(shown()).toEqual(['Alpha', 'Beta', 'Gamma'])
+    change(sort, 'playTime')
+    expect(shown()).toEqual(['Beta', 'Gamma', 'Alpha'])
+
+    click('Add to favorites: Alpha')
+    await eventually(() => expect(shown()).toEqual(['Alpha', 'Beta', 'Gamma']))
+    click('Favorites 1')
+    expect(shown()).toEqual(['Alpha'])
+    click('All 3')
+
+    change(container.querySelector('input')!, 'GAM')
+    expect(shown()).toEqual(['Gamma'])
+  })
+})
+
+describe('deleting from the menu', () => {
+  beforeEach(async () => {
+    store('Alpha')
+    store('Beta')
+    await open()
+    control('Options for Alpha').focus()
+    click('Options for Alpha')
+    click('Delete')
+    await eventually(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull())
+  })
+
+  it('deletes only that game, after a confirmation', async () => {
+    expect(document.querySelector('[role="dialog"]')!.textContent).toContain('Alpha')
+    expect(document.activeElement).toBe(control('Keep it'))
+    expect(records.size).toBe(2)
+    click('Delete')
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    await eventually(() => expect([...records.keys()]).toEqual([romHash('Beta')]))
+    await eventually(() => expect(shown()).toEqual(['Beta']))
+  })
+
+  it('keeps the game when the player declines', async () => {
+    click('Keep it')
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect([...records.keys()]).toEqual([romHash('Alpha'), romHash('Beta')])
+  })
+
+  it('reports a deletion that the browser refuses, and keeps the game', async () => {
+    faults.writes = new Error('disk full')
+    click('Delete')
+    await eventually(() => expect(onError).toHaveBeenCalledExactlyOnceWith('Could not delete the game: disk full'))
+    expect(shown()).toEqual(['Alpha', 'Beta'])
+  })
+})

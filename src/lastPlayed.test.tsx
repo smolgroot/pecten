@@ -59,7 +59,7 @@ afterEach(() => {
 })
 
 it.each([
-  ['the library', '/saved-games', () => container.querySelector<HTMLElement>('[aria-label="Play Long ago"]')],
+  ['the library', '/library', () => container.querySelector<HTMLElement>('[aria-label="Play Long ago"]')],
   ['the home page', '/', () => [...container.querySelectorAll('button')].find((button) => button.querySelector('strong')?.textContent === 'Long ago')],
 ])('starting a game from %s updates when it was last played', async (_place, path, button) => {
   window.history.replaceState(null, '', path)

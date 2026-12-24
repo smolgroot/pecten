@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent } from 'react'
 import { ArrowDownToLine, ArrowLeft, Blend, BookOpen, ChevronRight, Clock, CodeXml, Download, Feather, Gamepad2, Grid3x3, HardDrive, House, Info, Maximize, Menu, Minimize, Palette, Pause, Play, Rabbit, Rocket, Save, Settings, Square, Upload, Turtle, VibrateOff, Volume2, VolumeX, X, Zap, type LucideProps } from 'lucide-react'
-import { Link, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { loadPecten, type PectenEmulator } from './wasmBridge'
 import type { SavedGame } from './savedGames'
 import { useLibrary } from './useLibrary'
@@ -432,8 +432,8 @@ function App() {
           <img src={`${import.meta.env.BASE_URL}logo.png`} alt="" /><span>PECTEN</span>
         </Link>
         <nav className="header-nav" aria-label="Main navigation">
-          <NavLink to="/saved-games" className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'}>
-            Saved games <span className="saved-count">{savedGames.length}</span>
+          <NavLink to="/library" className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'}>
+            My Library <span className="saved-count">{savedGames.length}</span>
           </NavLink>
           <a className="nav-icon-link" href={DOCS_URL} aria-label="Documentation" title="Documentation"><BookOpen size={18} /></a>
           <a className="nav-icon-link" href={SOURCE_URL} target="_blank" rel="noreferrer" aria-label="Star Pecten on GitHub" title="Star Pecten on GitHub"><GithubMark /></a>
@@ -445,7 +445,8 @@ function App() {
         <Routes>
           <Route path="/" element={<HomePage savedGames={savedGames} onLoad={triggerLoad} onResume={resumeGame} onQuickStart={quickStart} />} />
           <Route path="/play" element={<EmulatorPage key={activeGame?.launchId ?? 'empty'} game={activeGame} status={appStatus} errorLog={romLoadLog} settings={settings} onSettingsChange={updateSettings} onLoad={triggerLoad} onRuntimeError={setAppStatus} saveTrackerRef={saveTrackerRef} onImportSave={importSave} onSnapshot={updateLibraryScreenshot} />} />
-          <Route path="/saved-games" element={<LibraryPage library={library} onPlay={resumeGame} onError={setAppStatus} />} />
+          <Route path="/library" element={<LibraryPage library={library} onPlay={resumeGame} onError={setAppStatus} />} />
+          <Route path="/saved-games" element={<Navigate to="/library" replace />} />
           <Route path="*" element={<HomePage savedGames={savedGames} onLoad={triggerLoad} onResume={resumeGame} onQuickStart={quickStart} />} />
         </Routes>
       </main>
@@ -470,7 +471,7 @@ function HomePage({ savedGames, onLoad, onResume, onQuickStart }: { savedGames: 
           <p className="hero-description">A Game Boy Advance playground powered by Rust and WebAssembly. Bring a ROM and pick up where you left off.</p>
           <div className="hero-actions">
             <button className="primary-button" onClick={onLoad}><ArrowDownToLine size={18} /> Load ROM</button>
-            <Link className="secondary-button" to="/saved-games"><HardDrive size={17} /> Saved games <ChevronRight size={16} /></Link>
+            <Link className="secondary-button" to="/library"><HardDrive size={17} /> My Library <ChevronRight size={16} /></Link>
           </div>
           <div className="hero-links">
             <a href={DOCS_URL}><BookOpen size={15} /> Documentation <ArrowLeft className="link-arrow" size={13} /></a>
@@ -484,7 +485,7 @@ function HomePage({ savedGames, onLoad, onResume, onQuickStart }: { savedGames: 
         <CoverFlow items={buildShowcase(FEATURED_GAMES, savedGames)} onLaunch={onQuickStart} />
       </section>
       <section className="library-strip">
-        <div className="section-heading"><div><p className="eyebrow">YOUR LIBRARY</p><h2>Recently played</h2></div><Link to="/saved-games" className="text-link">View library <ChevronRight size={16} /></Link></div>
+        <div className="section-heading"><div><p className="eyebrow">MY LIBRARY</p><h2>Recently played</h2></div><Link to="/library" className="text-link">View library <ChevronRight size={16} /></Link></div>
         {savedGames.length ? (
           <div className="recent-grid">{savedGames.slice(0, 3).map((game) => (
             <button className="recent-game" key={game.id} onClick={() => onResume(game)}>

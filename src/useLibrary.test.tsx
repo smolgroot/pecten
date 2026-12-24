@@ -246,9 +246,11 @@ describe('merging duplicates of earlier versions', () => {
     it('still removes a game whose confirmation was open', async () => {
       storeOld('1', 'Game', romA, 1000)
       await visitHeld()
-      act(() => container.querySelector<HTMLButtonElement>('[aria-label="Remove Game"]')!.click())
+      act(() => container.querySelector<HTMLButtonElement>('[aria-label="Options for Game"]')!.click())
+      act(() => document.querySelector<HTMLElement>('[role="menuitem"]')!.click())
+      await settle()
       await finish()
-      await act(async () => container.querySelector<HTMLButtonElement>('.danger-button')!.click())
+      await act(async () => document.querySelector<HTMLButtonElement>('.danger-button')!.click())
       await settle()
       expect(names()).toEqual([])
     })
