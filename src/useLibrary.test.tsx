@@ -2,7 +2,7 @@ import { act, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { hashRom } from './backupStorage'
+import { hashRom, storeBackup } from './backupStorage'
 import { fakeIndexedDB } from './fakeIndexedDB'
 import { LibraryPage } from './LibraryPage'
 import type { SavedGame } from './savedGames'
@@ -18,6 +18,7 @@ const romA = new Uint8Array([1, 2, 3])
 const romB = new Uint8Array([4, 5, 6])
 
 let games: Map<string, unknown>
+let backups: Map<string, unknown>
 let faults: { reads?: Error; writes?: Error }
 let container: HTMLDivElement
 let root: Root
@@ -53,7 +54,7 @@ const text = () => container.textContent ?? ''
 
 /** Runs `action` just before the merge, which is the first to write, opens the transaction that replaces the entries. */
 function atMerge(action: () => void) {
-  const database = fakeIndexedDB({ 'gba-wasm-library/games': games }, faults)
+  const database = fakeIndexedDB({ 'gba-wasm-library/games': games, 'gba-wasm-saves/backups': backups }, faults)
   let merging = false
   vi.stubGlobal('indexedDB', {
     open: (name: string) => {
@@ -79,9 +80,10 @@ function atMerge(action: () => void) {
 beforeEach(async () => {
   localStorage.clear()
   games = new Map()
+  backups = new Map()
   faults = {}
   errors = []
-  vi.stubGlobal('indexedDB', fakeIndexedDB({ 'gba-wasm-library/games': games }, faults))
+  vi.stubGlobal('indexedDB', fakeIndexedDB({ 'gba-wasm-library/games': games, 'gba-wasm-saves/backups': backups }, faults))
   container = document.body.appendChild(document.createElement('div'))
   root = createRoot(container)
 })
@@ -109,7 +111,7 @@ describe('loading a ROM', () => {
   it('keeps the tags of a ROM that is loaded again', async () => {
     await visit()
     await add('Golden Sun', romA)
-    await act(() => library.addTag(entry('Golden Sun')!.id, 'RPG'))
+    await act(() => library.addTag(entry('Golden Sun')!, 'RPG'))
     await add('Golden Sun (Europe)', romA)
     expect(entry('Golden Sun (Europe)')!.tags).toEqual(['RPG'])
   })
@@ -363,10 +365,10 @@ describe('merging duplicates of earlier versions', () => {
   // The browser makes such a change wait for the merge, after which the entry has another id.
   describe('while it replaces the entries', () => {
     /** Makes a change that reaches the database behind the merge. */
-    async function changeDuringMerge(change: (game: SavedGame) => Promise<void>) {
-      storeOld('1', 'Game', romA, 1000)
+    async function changeDuringMerge(change: (game: SavedGame) => Promise<unknown>, more: { tags?: string[] } = {}) {
+      storeOld('1', 'Game', romA, 1000, more)
       const game = stored('1')
-      let changed: Promise<void> | undefined
+      let changed: Promise<unknown> | undefined
       atMerge(() => { changed = change(game) })
       await visit()
       await act(() => changed!)
@@ -382,6 +384,35 @@ describe('merging duplicates of earlier versions', () => {
       await changeDuringMerge((game) => library.remove(game, { eraseProgress: false }))
       expect(names()).toEqual([])
       expect(games.size).toBe(0)
+    })
+
+    it('removes a game with its progress', async () => {
+      await storeBackup(await hashRom(romA), 'SRAM', { data: new Uint8Array([5]) })
+      storePlayTimes({ Game: 5 * MINUTE })
+      await changeDuringMerge((game) => library.remove(game, { eraseProgress: true }))
+      expect(games.size).toBe(0)
+      expect(backups.size).toBe(0)
+      expect(playTimes()).toEqual({})
+    })
+
+    it('removes several games', async () => {
+      await changeDuringMerge((game) => library.removeSeveral([game], { eraseProgress: false }))
+      expect(games.size).toBe(0)
+    })
+
+    it('adds a tag', async () => {
+      await changeDuringMerge((game) => library.addTag(game, 'RPG'))
+      expect(entry('Game')!.tags).toEqual(['RPG'])
+    })
+
+    it('removes a tag', async () => {
+      await changeDuringMerge((game) => library.removeTag(game, 'RPG'), { tags: ['RPG', 'Action'] })
+      expect(entry('Game')!.tags).toEqual(['Action'])
+    })
+
+    it('adds a tag to several games', async () => {
+      await changeDuringMerge((game) => library.addTagToSeveral([game], 'RPG'))
+      expect(entry('Game')!.tags).toEqual(['RPG'])
     })
 
     it('records that a game was started', async () => {
@@ -417,6 +448,25 @@ describe('merging duplicates of earlier versions', () => {
       expect(names()).toEqual([])
     })
 
+    it('still removes the game with its progress', async () => {
+      const game = await visitThenMergeElsewhere()
+      await storeBackup(await hashRom(romA), 'SRAM', { data: new Uint8Array([5]) })
+      storePlayTimes({ Game: 5 * MINUTE })
+      await act(() => library.remove(game, { eraseProgress: true }))
+      expect(names()).toEqual([])
+      expect(backups.size).toBe(0)
+      expect(playTimes()).toEqual({})
+    })
+
+    it('still changes the tags', async () => {
+      const game = await visitThenMergeElsewhere()
+      await act(() => library.addTag(game, 'RPG'))
+      await act(() => library.addTagToSeveral([game], 'Action'))
+      expect(entry('Game')!.tags).toEqual(['RPG', 'Action'])
+      await act(() => library.removeTag(game, 'RPG'))
+      expect(entry('Game')!.tags).toEqual(['Action'])
+    })
+
     it('still records that the game was started', async () => {
       const game = await visitThenMergeElsewhere()
       await act(() => library.markPlayed(game))
@@ -444,6 +494,23 @@ describe('a game that is gone, because another tab removed it', () => {
   it('rejects the record that it was started', async () => {
     const game = await visitThenRemoveElsewhere()
     await expect(library.markPlayed(game)).rejects.toThrow('no longer in your library')
+  })
+
+  it('tells the player that its tags cannot be changed', async () => {
+    const game = await visitThenRemoveElsewhere()
+    await expect(library.addTag(game, 'RPG')).rejects.toThrow('no longer in your library')
+    await expect(library.removeTag(game, 'RPG')).rejects.toThrow('no longer in your library')
+    const results = await act(() => library.addTagToSeveral([game], 'RPG'))
+    expect(results).toEqual([{ id: game.id, name: 'Game', problem: 'The game is no longer in your library.' }])
+    expect(games.size).toBe(0)
+  })
+
+  it('still loses its saves when they are to be erased', async () => {
+    const game = await visitThenRemoveElsewhere()
+    await storeBackup(game.id, 'SRAM', { data: new Uint8Array([5]) })
+    await act(() => library.remove(game, { eraseProgress: true }))
+    expect(names()).toEqual([])
+    expect(backups.size).toBe(0)
   })
 
   it('can be removed', async () => {

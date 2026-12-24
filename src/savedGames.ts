@@ -243,9 +243,9 @@ export async function setSavedGameFavorite(id: string, favorite: boolean) {
 }
 
 export async function addSavedGameTag(id: string, tag: string) {
-  await updateEntry(id, (stored) => stored && { ...stored, tags: withTag(stored.tags ?? [], tag) })
+  await changeEntry(id, (stored) => ({ ...stored, tags: withTag(stored.tags ?? [], tag) }))
 }
 
 export async function removeSavedGameTag(id: string, tag: string) {
-  await updateEntry(id, (stored) => stored && { ...stored, tags: withoutTag(stored.tags ?? [], tag) })
+  await changeEntry(id, (stored) => ({ ...stored, tags: withoutTag(stored.tags ?? [], tag) }))
 }

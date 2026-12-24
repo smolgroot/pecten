@@ -75,7 +75,7 @@ function TagsDialog({ title, intro, closeLabel, onClose, children }: { title: st
 export function EditTagsDialog({ game, library, onClose }: { game: SavedGame; library: Library; onClose: () => void }) {
   return (
     <TagsDialog title="Edit tags" intro={`Choose tags for ${game.name}, or add your own.`} closeLabel="Done" onClose={onClose}>
-      <TagEditor offered={tagsOnOffer(library.games)} selected={game.tags ?? []} onAdd={(tag) => library.addTag(game.id, tag)} onRemove={(tag) => library.removeTag(game.id, tag)} />
+      <TagEditor offered={tagsOnOffer(library.games)} selected={game.tags ?? []} onAdd={(tag) => library.addTag(game, tag)} onRemove={(tag) => library.removeTag(game, tag)} />
     </TagsDialog>
   )
 }

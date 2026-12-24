@@ -34,8 +34,8 @@ export type Library = {
   changing: SeveralProgress | null
   dismissChanging: () => void
   setFavorite: (game: SavedGame, favorite: boolean) => Promise<void>
-  addTag: (id: string, tag: string) => Promise<void>
-  removeTag: (id: string, tag: string) => Promise<void>
+  addTag: (game: SavedGame, tag: string) => Promise<void>
+  removeTag: (game: SavedGame, tag: string) => Promise<void>
   /** Shows a gameplay frame as the picture of a ROM. */
   updateScreenshot: (romHash: string, screenshot: string) => Promise<void>
 }
@@ -180,19 +180,19 @@ export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoad
     await refresh()
   }, [changeEntry, refresh])
 
-  const addTag = useCallback(async (id: string, tag: string) => {
-    await addSavedGameTag(currentId(id), tag)
+  const addTag = useCallback(async (game: SavedGame, tag: string) => {
+    await changeEntry(game, (id) => addSavedGameTag(id, tag))
     await refresh()
-  }, [refresh])
+  }, [changeEntry, refresh])
 
   const addTagToSeveral = useCallback((games: SavedGame[], tag: string) => (
-    changeSeveral('tag', games, (game) => addSavedGameTag(currentId(game.id), tag))
-  ), [changeSeveral])
+    changeSeveral('tag', games, (game) => changeEntry(game, (id) => addSavedGameTag(id, tag)))
+  ), [changeEntry, changeSeveral])
 
-  const removeTag = useCallback(async (id: string, tag: string) => {
-    await removeSavedGameTag(currentId(id), tag)
+  const removeTag = useCallback(async (game: SavedGame, tag: string) => {
+    await changeEntry(game, (id) => removeSavedGameTag(id, tag))
     await refresh()
-  }, [refresh])
+  }, [changeEntry, refresh])
 
   const updateScreenshot = useCallback(async (romHash: string, screenshot: string) => {
     // Until then, the entry may not be stored under the hash of its ROM.
