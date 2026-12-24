@@ -342,6 +342,183 @@ mod tests {
         );
     }
 
+    /// Mapped addresses and mirrors with the cycles of an 8-, 16-, and 32-bit access: GBATEK, "GBA
+    /// Memory Map". GBATEK gives no cost for unmapped addresses; Pecten charges them 1 cycle.
+    const REGION_COSTS: [(&str, &[u32], [u32; 3]); 8] = [
+        ("BIOS", &[0x0000_0000, 0x0000_3FFC], [1, 1, 1]),
+        (
+            "external work RAM",
+            &[0x0200_0000, 0x0204_0000, 0x02FF_FFFC],
+            [3, 3, 6],
+        ),
+        (
+            "internal work RAM",
+            &[0x0300_4000, 0x0300_C000, 0x03FF_FFF0],
+            [1, 1, 1],
+        ),
+        ("I/O", &[0x0400_0000, 0x0400_0130], [1, 1, 1]),
+        (
+            "palette RAM",
+            &[0x0500_0000, 0x0500_0400, 0x05FF_FFFC],
+            [1, 1, 2],
+        ),
+        (
+            "VRAM",
+            &[0x0600_0000, 0x0601_7FFC, 0x0601_8000, 0x06FF_FFFC],
+            [1, 1, 2],
+        ),
+        ("OAM", &[0x0700_0000, 0x0700_0400, 0x07FF_FFFC], [1, 1, 1]),
+        (
+            "unmapped",
+            &[
+                0x0000_4000,
+                0x0100_0000,
+                0x0400_0400,
+                0x1200_0000,
+                0xFFFF_FFFC,
+            ],
+            [1, 1, 1],
+        ),
+    ];
+
+    /// Steps `opcode` at `code` with r1 and SP holding `data` and r7 holding `target`.
+    fn step_at(state: ExecutionState, code: u32, opcode: u32, data: u32, target: u32) -> u32 {
+        let mut memory = MemoryMap::new();
+        match state {
+            ExecutionState::Arm => memory.write_u32(code, opcode),
+            ExecutionState::Thumb => memory.write_u16(code, opcode as u16),
+        }
+        let mut cpu = ThumbCpu::boot_hle();
+        if state == ExecutionState::Thumb {
+            cpu.cpsr |= CPSR_THUMB;
+        }
+        cpu.registers[1] = data;
+        cpu.registers[7] = target;
+        cpu.registers[13] = data;
+        cpu.registers[15] = code;
+        cpu.step_with_cycles(&mut memory).unwrap()
+    }
+
+    #[test]
+    fn single_transfers_cost_what_the_region_and_width_take() {
+        // Width, opcode, and the cycles besides the data access: the opcode fetch, and for loads
+        // the internal cycle.
+        let transfers = [
+            ("LDRB", 0, 0xE5D1_0000, 2),
+            ("LDRSB", 0, 0xE1D1_00D0, 2),
+            ("LDRH", 1, 0xE1D1_00B0, 2),
+            ("LDRSH", 1, 0xE1D1_00F0, 2),
+            ("LDR", 2, 0xE591_0000, 2),
+            ("STRB", 0, 0xE5C1_0000, 1),
+            ("STRH", 1, 0xE1C1_00B0, 1),
+            ("STR", 2, 0xE581_0000, 1),
+        ];
+        for (region, addresses, costs) in REGION_COSTS {
+            for &address in addresses {
+                for (name, width, opcode, other) in transfers {
+                    assert_eq!(
+                        step_at(ExecutionState::Arm, CODE, opcode, address, 0),
+                        costs[width] + other,
+                        "{name} at {address:#010X} ({region})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn block_transfers_and_swaps_pay_the_region_for_every_access() {
+        use ExecutionState::{Arm, Thumb};
+
+        // State, opcode, width, number of data accesses, and the cycles besides them.
+        let transfers = [
+            ("LDMIA r1, {r0, r2-r4}", Arm, 0xE891_001D, 2, 4, 2),
+            ("STMIA r1, {r0, r2-r4}", Arm, 0xE881_001D, 2, 4, 1),
+            ("SWP r0, r2, [r1]", Arm, 0xE101_0092, 2, 2, 2),
+            ("SWPB r0, r2, [r1]", Arm, 0xE141_0092, 0, 2, 2),
+            ("POP {r0, r2}", Thumb, 0xBC05, 2, 2, 2),
+            ("PUSH {r0, r2, lr}", Thumb, 0xB505, 2, 3, 1),
+            ("LDMIA r1!, {r0, r2, r3}", Thumb, 0xC90D, 2, 3, 2),
+            ("STMIA r1!, {r0, r2, r3}", Thumb, 0xC10D, 2, 3, 1),
+        ];
+        for (region, addresses, costs) in REGION_COSTS {
+            // The base leaves room on both sides, so that a transfer stays in the region.
+            for base in addresses.iter().take(2).map(|address| address + 0x10) {
+                for (name, state, opcode, width, count, other) in transfers {
+                    assert_eq!(
+                        step_at(state, CODE, opcode, base, 0),
+                        count * costs[width] + other,
+                        "{name} at {base:#010X} ({region})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_branch_refills_the_pipeline_at_the_cost_of_the_target() {
+        for (region, addresses, [_, halfword, word]) in REGION_COSTS {
+            for &target in addresses.iter().take(2) {
+                // One fetch in internal work RAM, then two at the target in the target's state.
+                for (state, bx) in [
+                    (ExecutionState::Arm, 0xE12F_FF17),
+                    (ExecutionState::Thumb, 0x4738),
+                ] {
+                    assert_eq!(
+                        step_at(state, CODE, bx, DATA, target),
+                        1 + 2 * word,
+                        "{state:?} BX to ARM code at {target:#010X} ({region})"
+                    );
+                    assert_eq!(
+                        step_at(state, CODE, bx, DATA, target | 1),
+                        1 + 2 * halfword,
+                        "{state:?} BX to Thumb code at {target:#010X} ({region})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn code_pays_for_its_own_fetches_where_it_runs() {
+        const EWRAM_DATA: u32 = 0x0200_1000;
+        // Cycles of one ARM fetch (32-bit) and one Thumb fetch (16-bit).
+        for (code, arm, thumb) in [
+            (0x0200_0100, 6, 3),
+            (0x0204_0100, 6, 3),
+            (0x0300_0100, 1, 1),
+            (0x0500_0100, 2, 1),
+            (0x0600_0100, 2, 1),
+            (0x0601_8100, 2, 1),
+            (0x0700_0100, 1, 1),
+        ] {
+            let arm_step = |opcode, data| step_at(ExecutionState::Arm, code, opcode, data, TARGET);
+            let thumb_step =
+                |opcode, data| step_at(ExecutionState::Thumb, code, opcode, data, TARGET);
+            assert_eq!(arm_step(0xE3A0_0001, 0), arm, "MOV at {code:#010X}");
+            assert_eq!(thumb_step(0x2001, 0), thumb, "Thumb MOV at {code:#010X}");
+            // Data: 1 cycle in internal work RAM, 6 in external work RAM. Loads add 1 internal.
+            assert_eq!(arm_step(0xE591_0000, DATA), arm + 2, "LDR at {code:#010X}");
+            assert_eq!(
+                thumb_step(0x6808, DATA),
+                thumb + 2,
+                "Thumb LDR at {code:#010X}"
+            );
+            assert_eq!(
+                arm_step(0xE581_0000, EWRAM_DATA),
+                arm + 6,
+                "STR at {code:#010X}"
+            );
+            assert_eq!(
+                thumb_step(0x6008, EWRAM_DATA),
+                thumb + 6,
+                "Thumb STR at {code:#010X}"
+            );
+            // The refill is in internal work RAM.
+            assert_eq!(arm_step(0xE12F_FF17, 0), arm + 2, "BX at {code:#010X}");
+        }
+    }
+
     /// Services run in Rust and touch memory without a bus access of the CPU, so they keep their
     /// documented estimates (`doc/rust-core/bios.md`).
     #[test]
