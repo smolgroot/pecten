@@ -190,6 +190,7 @@ The app shell owns user experience: controls, canvas presentation, input handlin
 | `CoverFlow.tsx`, `coverFlowMotion.ts`, `featuredGames.ts` | Home page cover flow |
 | `touchThemes.ts` | Touch-control colour themes (palettes in `App.css`) |
 | `InstallPrompt.tsx` | PWA install prompt |
+| `coverCache.ts` | Keeps the last 60 libretro covers shown, which the service worker serves offline |
 
 ### WASM boundary
 
