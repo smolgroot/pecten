@@ -308,7 +308,7 @@ impl ThumbCpu {
             return Ok(idle_cycles);
         }
 
-        // One fetch feeds the idle-loop check and the decoder. It is charged below.
+        // One fetch feeds the idle-loop check and the decoder.
         let thumb = self.is_thumb();
         let opcode = if thumb {
             u32::from(memory.read_u16(faulting_pc & !1))
@@ -316,8 +316,7 @@ impl ThumbCpu {
             memory.read_u32(faulting_pc & !3)
         };
         let side_effect_free = self.side_effect_free_instruction(opcode);
-        self.cycles = 0;
-        self.code_fetches = CodeFetches::Sequential;
+        self.begin_instruction(memory, faulting_pc, thumb);
         let result = if thumb {
             self.step_thumb(memory, opcode as u16)
         } else {
@@ -327,7 +326,7 @@ impl ThumbCpu {
             self.registers[15] = faulting_pc;
             return Err(error);
         }
-        self.charge_code_fetches(memory, faulting_pc, thumb);
+        self.end_instruction(memory, faulting_pc, thumb);
         let cycles = self.cycles;
         self.track_idle_loop(faulting_pc, side_effect_free);
         memory.advance_video_cycles(cycles);

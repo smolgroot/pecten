@@ -174,6 +174,90 @@ fn save_state_restored_in_a_new_core_replays_identically() {
     assert_eq!(restored.cpu.registers, original.cpu.registers);
 }
 
+/// Selects cartridge timing, then counts in r0 and shows the count as the backdrop color, so both
+/// the picture and the count depend on how long cartridge code takes.
+fn counting_rom(waitcnt: u8) -> Vec<u8> {
+    common::arm_rom(&[
+        0xE3A0_1301,                      // MOV r1, #0x04000000
+        0xE281_1F81,                      // ADD r1, r1, #0x204
+        0xE3A0_2000 | u32::from(waitcnt), // MOV r2, #waitcnt
+        0xE1C1_20B0,                      // STRH r2, [r1]        (WAITCNT)
+        0xE3A0_3405,                      // MOV r3, #0x05000000
+        0xE280_0001,                      // loop: ADD r0, r0, #1
+        0xE1C3_00B0,                      // STRH r0, [r3]
+        0xEAFF_FFFC,                      // B loop
+    ])
+}
+
+fn count_after_five_frames(core: &mut GbaCore) -> u32 {
+    record(core, 5);
+    core.cpu.registers[0]
+}
+
+#[test]
+fn save_state_restored_in_a_new_core_replays_with_its_cartridge_timing() {
+    const FASTER: u8 = 0x14; // first window: 3 and 1 wait states instead of 4 and 2
+    let rom = counting_rom(FASTER);
+    let mut original = GbaCore::new();
+    original.load_rom(&rom).unwrap();
+    record(&mut original, 2);
+    let state = original.save_state();
+    let expected = record(&mut original, 3);
+
+    // This core has only seen the reset value of WAITCNT when it loads the state.
+    let mut restored = GbaCore::new();
+    restored.load_rom(&rom).unwrap();
+    restored.load_state(&state).unwrap();
+    assert!(
+        record(&mut restored, 3) == expected,
+        "frames or audio differ after the restore"
+    );
+    assert_eq!(restored.cpu.registers, original.cpu.registers);
+
+    // The count does depend on the setting, so the comparison above can fail.
+    let mut slower = GbaCore::new();
+    slower.load_rom(&counting_rom(0)).unwrap();
+    assert!(count_after_five_frames(&mut slower) < original.cpu.registers[0]);
+}
+
+#[test]
+fn a_state_with_the_reset_timing_replaces_a_faster_one() {
+    let rom = counting_rom(0x14);
+    let mut original = GbaCore::new();
+    original.load_rom(&rom).unwrap();
+    let state = original.save_state();
+    let expected = record(&mut original, 3);
+
+    let mut restored = GbaCore::new();
+    restored.load_rom(&rom).unwrap();
+    record(&mut restored, 2);
+    restored.load_state(&state).unwrap();
+    assert!(record(&mut restored, 3) == expected);
+    assert_eq!(restored.cpu.registers, original.cpu.registers);
+}
+
+#[test]
+fn loading_a_cartridge_restores_the_reset_timing() {
+    let mut fresh = GbaCore::new();
+    // This ROM never writes WAITCNT, so a leftover setting would show.
+    let silent = common::arm_rom(&[
+        0xE3A0_3405, // MOV r3, #0x05000000
+        0xE280_0001, // loop: ADD r0, r0, #1
+        0xE1C3_00B0, // STRH r0, [r3]
+        0xEAFF_FFFC, // B loop
+    ]);
+    fresh.load_rom(&silent).unwrap();
+
+    let mut reused = GbaCore::new();
+    reused.load_rom(&counting_rom(0x14)).unwrap();
+    record(&mut reused, 2);
+    reused.load_rom(&silent).unwrap();
+    assert_eq!(
+        count_after_five_frames(&mut reused),
+        count_after_five_frames(&mut fresh)
+    );
+}
+
 /// The BIOS is read-protected: cartridge code reads the last opcode the BIOS fetched, which
 /// depends on what ran before the state was saved.
 #[test]

@@ -15,20 +15,65 @@ pub enum AccessKind {
     Sequential,
 }
 
+/// Cartridge ROM is divided into blocks of 128 KiB, each of which starts a new burst.
+const ROM_BLOCK_MASK: u32 = 0x1_FFFF;
+
+/// Cycles of a non-sequential access, by its 2-bit `WAITCNT` setting: one cycle plus 4, 3, 2, or 8
+/// wait states.
+const FIRST_ACCESS_CYCLES: [u8; 4] = [5, 4, 3, 9];
+
+/// Cycles of a non-sequential and of a sequential halfword in each ROM window, by the window's
+/// 3-bit `WAITCNT` field.
+const ROM_HALFWORD_CYCLES: [[[u8; 2]; 8]; 3] = {
+    // One cycle plus the wait states of the second access.
+    let second = [[3, 2], [5, 2], [9, 2]];
+    let mut table = [[[0; 2]; 8]; 3];
+    let mut window = 0;
+    while window < 3 {
+        let mut field = 0;
+        while field < 8 {
+            table[window][field] = [FIRST_ACCESS_CYCLES[field & 3], second[window][field >> 2]];
+            field += 1;
+        }
+        window += 1;
+    }
+    table
+};
+
 impl MemoryMap {
     /// Cycles of one CPU access to `address`, wait states included. This is the only place that
     /// prices an access: every opcode fetch and data access of the CPU goes through it, and DMA,
     /// BIOS services, and host reads do not.
     ///
-    /// External work RAM, palette RAM, and VRAM have a 16-bit bus, so a word takes two accesses
-    /// (GBATEK, "GBA Memory Map"). Cartridge ROM and save memory cost 1 cycle for now.
+    /// External work RAM, palette RAM, VRAM, and cartridge ROM have a 16-bit bus, so a word takes
+    /// two accesses (GBATEK, "GBA Memory Map"). The cartridge follows `WAITCNT` (GBATEK, "GBA
+    /// System Control"), which is read on every access so that no derived value can go stale.
     #[inline(always)]
-    pub fn access_cycles(&self, address: u32, width: AccessWidth, _kind: AccessKind) -> u32 {
+    pub fn access_cycles(&self, address: u32, width: AccessWidth, kind: AccessKind) -> u32 {
         let halfwords = if width == AccessWidth::Word { 2 } else { 1 };
         match address >> 24 {
             0x02 => 3 * halfwords,
             0x05 | 0x06 => halfwords,
+            region @ 0x08..=0x0D => {
+                let window = (region as usize - 0x08) / 2;
+                let field = (self.waitcnt() >> (2 + 3 * window)) & 7;
+                let [non_sequential, sequential] =
+                    ROM_HALFWORD_CYCLES[window][usize::from(field)].map(u32::from);
+                let starts_burst =
+                    kind == AccessKind::NonSequential || address & ROM_BLOCK_MASK == 0;
+                let first = if starts_burst { non_sequential } else { sequential };
+                first + (halfwords - 1) * sequential
+            }
+            // An 8-bit bus that transfers one byte. GBATEK gives the cost of a byte access only;
+            // that wide accesses take the same is an assumption.
+            0x0E | 0x0F => u32::from(FIRST_ACCESS_CYCLES[usize::from(self.waitcnt() & 3)]),
             _ => 1,
         }
+    }
+
+    #[inline(always)]
+    fn waitcnt(&self) -> u16 {
+        const OFFSET: usize = (WAITCNT_ADDR - IO_BASE) as usize;
+        u16::from_le_bytes([self.io[OFFSET], self.io[OFFSET + 1]])
     }
 }
