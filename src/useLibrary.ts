@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { addRomFiles, type AddRomsProgress } from './addRoms'
+import { addRomFiles } from './addRoms'
 import { hashRom } from './backupStorage'
+import type { BulkProgress, BulkResult } from './bulkProgress'
 import { describeError } from './describeError'
 import { addSavedGameTag, deleteSavedGame, eraseGameProgress, getSavedGames, isRomHash, markSavedGamePlayed, mergeSavedGames, MissingGameError, removeSavedGameTag, saveGame, setSavedGameFavorite, updateSavedGameScreenshot, type SavedGame } from './savedGames'
 import { loadPecten, type PectenModule } from './wasmBridge'
 
-/** What became of one game of several. `problem` says why it was not changed. */
-export type GameResult = { id: string; name: string; problem?: string }
+/** What became of one game of several. */
+export type GameResult = BulkResult & { id: string }
 
-export type SeveralProgress = { action: 'delete' | 'tag'; total: number; results: GameResult[]; done: boolean }
+/** The progress of deleting or tagging several games. */
+export type BulkChangeProgress = BulkProgress<GameResult> & { action: 'delete' | 'tag' }
 
 /** The ROMs kept on this device, newest first, and every way to change them. Changes reject when the browser refuses them, or the game is gone. */
 export type Library = {
@@ -20,19 +22,19 @@ export type Library = {
   /** Adds ROMs from files without starting them, one at a time. `adding` tells how it went. */
   addFiles: (files: File[]) => Promise<void>
   /** The files being added, or added last, until dismissed. Kept here so that it survives leaving the page. */
-  adding: AddRomsProgress | null
+  adding: BulkProgress | null
   dismissAdding: () => void
   /** Records that a game of the library was started. */
   markPlayed: (game: SavedGame) => Promise<void>
   /** Deletes a game. When that fails, it stays in the library, even if its progress has been erased. Resolves too when it is already gone. */
   remove: (game: SavedGame, options: { eraseProgress: boolean }) => Promise<void>
-  /** Deletes games one at a time, going on after a failure. `changing` tells how it went. */
+  /** Deletes games one at a time, going on after a failure. `bulkChange` tells how it went. */
   removeSeveral: (games: SavedGame[], options: { eraseProgress: boolean }) => Promise<GameResult[]>
-  /** Adds a tag to games one at a time, going on after a failure. `changing` tells how it went. */
+  /** Adds a tag to games one at a time, going on after a failure. `bulkChange` tells how it went. */
   addTagToSeveral: (games: SavedGame[], tag: string) => Promise<GameResult[]>
   /** The games being changed together, or changed last, until dismissed. Kept here like `adding`. */
-  changing: SeveralProgress | null
-  dismissChanging: () => void
+  bulkChange: BulkChangeProgress | null
+  dismissBulkChange: () => void
   setFavorite: (game: SavedGame, favorite: boolean) => Promise<void>
   addTag: (game: SavedGame, tag: string) => Promise<void>
   removeTag: (game: SavedGame, tag: string) => Promise<void>
@@ -56,8 +58,8 @@ type LibraryOptions = {
 
 export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoaded }: LibraryOptions = {}): Library {
   const [games, setGames] = useState<SavedGame[]>([])
-  const [adding, setAdding] = useState<AddRomsProgress | null>(null)
-  const [changing, setChanging] = useState<SeveralProgress | null>(null)
+  const [adding, setAdding] = useState<BulkProgress | null>(null)
+  const [bulkChange, setBulkChange] = useState<BulkChangeProgress | null>(null)
   const refresh = useCallback(async () => setGames(await getSavedGames()), [])
 
   // Merging duplicates of earlier versions gives entries a new id, while the page may still hold the old one.
@@ -124,10 +126,10 @@ export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoad
     await refresh()
   }, [changeEntry, refresh])
 
-  const changeSeveral = useCallback(async (action: SeveralProgress['action'], games: SavedGame[], change: (game: SavedGame) => Promise<void>) => {
+  const changeInBulk = useCallback(async (action: BulkChangeProgress['action'], games: SavedGame[], change: (game: SavedGame) => Promise<void>) => {
     const total = games.length
     let results: GameResult[] = []
-    setChanging({ action, total, results, done: false })
+    setBulkChange({ action, total, results, done: false })
     for (const game of games) {
       const result: GameResult = { id: game.id, name: game.name }
       try {
@@ -136,18 +138,18 @@ export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoad
         result.problem = describeError(error).message || 'unknown error'
       }
       results = [...results, result]
-      setChanging({ action, total, results, done: false })
+      setBulkChange({ action, total, results, done: false })
     }
     try {
       // Only once, because it reads every ROM of the library.
       await refresh()
     } finally {
-      setChanging({ action, total, results, done: true })
+      setBulkChange({ action, total, results, done: true })
     }
     return results
   }, [refresh])
 
-  const dismissChanging = useCallback(() => setChanging(null), [])
+  const dismissBulkChange = useCallback(() => setBulkChange(null), [])
 
   const deleteGame = useCallback(async (game: SavedGame, { eraseProgress }: { eraseProgress: boolean }) => {
     // Waited for here, so that the game is not kept closed for as long.
@@ -172,8 +174,8 @@ export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoad
   }, [deleteGame, refresh])
 
   const removeSeveral = useCallback((games: SavedGame[], options: { eraseProgress: boolean }) => (
-    changeSeveral('delete', games, (game) => deleteGame(game, options))
-  ), [changeSeveral, deleteGame])
+    changeInBulk('delete', games, (game) => deleteGame(game, options))
+  ), [changeInBulk, deleteGame])
 
   const setFavorite = useCallback(async (game: SavedGame, favorite: boolean) => {
     await changeEntry(game, (id) => setSavedGameFavorite(id, favorite))
@@ -186,8 +188,8 @@ export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoad
   }, [changeEntry, refresh])
 
   const addTagToSeveral = useCallback((games: SavedGame[], tag: string) => (
-    changeSeveral('tag', games, (game) => changeEntry(game, (id) => addSavedGameTag(id, tag)))
-  ), [changeEntry, changeSeveral])
+    changeInBulk('tag', games, (game) => changeEntry(game, (id) => addSavedGameTag(id, tag)))
+  ), [changeEntry, changeInBulk])
 
   const removeTag = useCallback(async (game: SavedGame, tag: string) => {
     await changeEntry(game, (id) => removeSavedGameTag(id, tag))
@@ -201,5 +203,5 @@ export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoad
     await refresh()
   }, [refresh])
 
-  return useMemo(() => ({ games, find, add, addFiles, adding, dismissAdding, markPlayed, remove, removeSeveral, addTagToSeveral, changing, dismissChanging, setFavorite, addTag, removeTag, updateScreenshot }), [games, find, add, addFiles, adding, dismissAdding, markPlayed, remove, removeSeveral, addTagToSeveral, changing, dismissChanging, setFavorite, addTag, removeTag, updateScreenshot])
+  return useMemo(() => ({ games, find, add, addFiles, adding, dismissAdding, markPlayed, remove, removeSeveral, addTagToSeveral, bulkChange, dismissBulkChange, setFavorite, addTag, removeTag, updateScreenshot }), [games, find, add, addFiles, adding, dismissAdding, markPlayed, remove, removeSeveral, addTagToSeveral, bulkChange, dismissBulkChange, setFavorite, addTag, removeTag, updateScreenshot])
 }

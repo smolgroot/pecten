@@ -1,17 +1,13 @@
+import type { BulkResult } from './bulkProgress'
 import { describeError } from './describeError'
 import { addUnplayedGame, gameNameFromFile } from './savedGames'
 import type { PectenModule } from './wasmBridge'
 
-/** What became of one file. `problem` says why it was not added. */
-export type AddRomResult = { fileName: string; problem?: string }
-
-export type AddRomsProgress = { total: number; results: AddRomResult[]; done: boolean }
-
-/** Adds each file to the library before reading the next, because a ROM can take 32 MB of memory. */
-export async function addRomFiles(files: File[], loadCore: () => Promise<Pick<PectenModule, 'inspect_rom'>>, onProgress: (results: AddRomResult[]) => void) {
-  let results: AddRomResult[] = []
+/** Adds each file to the library before reading the next, because a ROM can take 32 MB of memory. Results have the file name. */
+export async function addRomFiles(files: File[], loadCore: () => Promise<Pick<PectenModule, 'inspect_rom'>>, onProgress: (results: BulkResult[]) => void) {
+  let results: BulkResult[] = []
   for (const file of files) {
-    results = [...results, { fileName: file.name, problem: await addRomFile(file, loadCore) }]
+    results = [...results, { name: file.name, problem: await addRomFile(file, loadCore) }]
     onProgress(results)
   }
   return results

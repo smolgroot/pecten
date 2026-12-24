@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { HardDrive, LayoutGrid, List, ListChecks, Search, Star } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { AddRomsButton, AddRomsReport } from './AddRomsControls'
+import { isBusy } from './bulkProgress'
 import { DeleteGamesDialog } from './DeleteGamesDialog'
 import { describeError } from './describeError'
 import { GameCard } from './GameCard'
@@ -45,7 +46,7 @@ export function LibraryPage({ library, onPlay, onError }: { library: Library; on
   const [selection, setSelection] = useState<string[] | null>(null)
   const [selectionDialog, setSelectionDialog] = useState<'delete' | 'tag' | null>(null)
   const selecting = selection !== null
-  const busy = library.changing !== null && !library.changing.done
+  const busy = isBusy(library.bulkChange)
   // The selection must not change while its games do, and hiding a game would change it.
   const locked = selecting && busy
   const editedGame = editedId === null ? undefined : library.find(editedId)
@@ -123,8 +124,8 @@ export function LibraryPage({ library, onPlay, onError }: { library: Library; on
           <button key={tag} type="button" className={tagFilter.includes(tag) ? 'tag-option active' : 'tag-option'} aria-pressed={tagFilter.includes(tag)} disabled={locked} onClick={() => toggleTagFilter(tag)}>{tag}</button>
         ))}</div>}
       </div>}
-      <SelectionReport changing={library.changing} onDismiss={library.dismissChanging} />
-      {games.length > 0 && selecting && <SelectionBar count={selected.length} changing={library.changing} onSelectAll={() => setSelection(visible.map((game) => game.id))} onSelectNone={() => setSelection([])} onAddTag={() => setSelectionDialog('tag')} onDelete={() => setSelectionDialog('delete')} />}
+      <SelectionReport bulkChange={library.bulkChange} onDismiss={library.dismissBulkChange} />
+      {games.length > 0 && selecting && <SelectionBar count={selected.length} bulkChange={library.bulkChange} onSelectAll={() => setSelection(visible.map((game) => game.id))} onSelectNone={() => setSelection([])} onAddTag={() => setSelectionDialog('tag')} onDelete={() => setSelectionDialog('delete')} />}
       {games.length === 0 ? (
         <div className="empty-saved"><div className="empty-emulator-icon"><HardDrive size={27} /></div><h2>No games yet</h2>
           <p>Add your ROMs and they will appear here with their covers and play time. Adding does not start them.</p>
