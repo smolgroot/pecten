@@ -228,10 +228,11 @@ function App() {
   const activeGameRef = useRef<ActiveGame | null>(null)
   // Launches and deletions share one count, so that a launch can tell whether its game was deleted since it began.
   const launchOrderRef = useRef(0)
-  const deletedAtRef = useRef(new Map<string, number>())
+  // The place in that count of the last deletion of each ROM hash, or Infinity while it is being deleted.
+  const deletionOrderRef = useRef(new Map<string, number>())
   const withGameClosed = useCallback<WithGameClosed>(async (romHash, { keepProgress }, change) => {
     // Launches of this game are cancelled until the change is done.
-    deletedAtRef.current.set(romHash, Infinity)
+    deletionOrderRef.current.set(romHash, Infinity)
     try {
       const game = activeGameRef.current
       if (game?.romHash === romHash) {
@@ -260,7 +261,7 @@ function App() {
       }
       await change()
     } finally {
-      deletedAtRef.current.set(romHash, ++launchOrderRef.current)
+      deletionOrderRef.current.set(romHash, ++launchOrderRef.current)
     }
   }, [])
   const library = useLibrary({ withGameClosed })
@@ -327,7 +328,7 @@ function App() {
   async function executeRom(rom: Uint8Array, name: string, { resume = false, importedSave }: { resume?: boolean; importedSave?: Uint8Array } = {}) {
     const launchOrder = ++launchOrderRef.current
     const cancelIfDeleted = () => {
-      if ((deletedAtRef.current.get(romHash) ?? 0) > launchOrder) throw new LaunchCancelledError()
+      if ((deletionOrderRef.current.get(romHash) ?? 0) > launchOrder) throw new LaunchCancelledError()
     }
     const wasm = await loadPecten()
     const info = wasm.inspect_rom(rom)
