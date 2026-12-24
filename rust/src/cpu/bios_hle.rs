@@ -7,7 +7,7 @@ const SOUNDBIAS_ADDR: u32 = 0x0400_0088;
 const BIOS_CHECKSUM: u32 = 0xBAAE_187F;
 
 impl ThumbCpu {
-    pub(super) fn bios_instruction_cycles(&self, service: u32) -> u32 {
+    fn bios_service_cycles(&self, service: u8) -> u32 {
         match service {
             0x0B => (self.registers[2] & 0x001F_FFFF)
                 .saturating_mul(2)
@@ -173,6 +173,7 @@ impl ThumbCpu {
         state: ExecutionState,
         service: u8,
     ) -> Result<(), CpuError> {
+        self.charge_bios_service(self.bios_service_cycles(service));
         // The hardware BIOS returns from every service through the same opcode.
         memory.set_bios_latch(BIOS_LATCH_AFTER_SWI);
         match service {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::memory::AccessKind;
 
 impl ThumbCpu {
     /// Executes `opcode`, the THUMB instruction fetched from the program counter.
@@ -88,7 +89,8 @@ impl ThumbCpu {
             let destination = usize::from((opcode >> 8) & 0x7);
             let literal_address = self.read_register(15, ExecutionState::Thumb, address) & !3;
             let literal_address = literal_address.wrapping_add(u32::from(opcode & 0x00FF) * 4);
-            self.registers[destination] = memory.read_u32(literal_address);
+            self.registers[destination] = self.load_word(memory, literal_address);
+            self.charge_internal(1);
             return Ok(());
         }
 
@@ -109,9 +111,11 @@ impl ThumbCpu {
             let offset = u32::from(opcode & 0x00FF) * 4;
             let transfer_address = self.registers[13].wrapping_add(offset);
             if load {
-                self.registers[destination] = load_word(memory, transfer_address);
+                self.registers[destination] = self.load_word(memory, transfer_address);
+                self.charge_internal(1);
             } else {
-                memory.write_u32(transfer_address & !3, self.registers[destination]);
+                let value = self.registers[destination];
+                self.write_word(memory, transfer_address, value, AccessKind::NonSequential);
             }
             return Ok(());
         }
@@ -123,21 +127,24 @@ impl ThumbCpu {
             // PUSH is STMDB sp!: an empty list stores PC (as Thumb STMIA) and moves SP by 16 words.
             if register_count == 0 {
                 let new_stack = self.registers[13].wrapping_sub(0x40);
-                memory.write_u32(new_stack & !3, address.wrapping_add(6));
+                let value = address.wrapping_add(6);
+                self.write_word(memory, new_stack, value, AccessKind::NonSequential);
                 self.registers[13] = new_stack;
                 return Ok(());
             }
             let new_stack = self.registers[13].wrapping_sub(register_count * 4);
             let mut address = new_stack;
+            let mut access = AccessKind::NonSequential;
 
             for register in 0..8 {
                 if registers & (1 << register) != 0 {
-                    memory.write_u32(address, self.registers[register]);
+                    self.write_word(memory, address, self.registers[register], access);
+                    access = AccessKind::Sequential;
                     address = address.wrapping_add(4);
                 }
             }
             if include_lr {
-                memory.write_u32(address, self.registers[14]);
+                self.write_word(memory, address, self.registers[14], access);
             }
 
             self.registers[13] = new_stack;
@@ -150,22 +157,28 @@ impl ThumbCpu {
             let register_count = registers.count_ones() + u32::from(include_pc);
             // POP is LDMIA sp!: an empty list loads PC (staying in Thumb) and moves SP by 16 words.
             if register_count == 0 {
-                self.registers[15] = memory.read_u32(self.registers[13] & !3) & !1;
+                let target = self.read_word(memory, self.registers[13], AccessKind::NonSequential);
+                self.charge_internal(1);
+                self.write_pc(target);
                 self.registers[13] = self.registers[13].wrapping_add(0x40);
                 return Ok(());
             }
             let mut address = self.registers[13];
+            let mut access = AccessKind::NonSequential;
 
             for register in 0..8 {
                 if registers & (1 << register) != 0 {
-                    self.registers[register] = memory.read_u32(address);
+                    self.registers[register] = self.read_word(memory, address, access);
+                    access = AccessKind::Sequential;
                     address = address.wrapping_add(4);
                 }
             }
             if include_pc {
                 // ARMv4T ignores bit 0 here: POP {pc} never leaves Thumb state.
-                self.registers[15] = memory.read_u32(address) & !1;
+                let target = self.read_word(memory, address, access);
+                self.write_pc(target);
             }
+            self.charge_internal(1);
 
             self.registers[13] = self.registers[13].wrapping_add(register_count * 4);
             return Ok(());
@@ -189,18 +202,19 @@ impl ThumbCpu {
             let value = self.registers[source_or_destination];
 
             match (opcode >> 9) & 0x7 {
-                0 => memory.write_u32(transfer_address & !3, value),
-                1 => memory.write_u16(transfer_address & !1, value as u16),
-                2 => memory.write_u8(transfer_address, value as u8),
+                0 => self.write_word(memory, transfer_address, value, AccessKind::NonSequential),
+                1 => self.write_halfword(memory, transfer_address, value),
+                2 => self.write_byte(memory, transfer_address, value),
                 operation => {
                     self.registers[source_or_destination] = match operation {
-                        3 => load_signed_byte(memory, transfer_address),
-                        4 => load_word(memory, transfer_address),
-                        5 => load_halfword(memory, transfer_address),
-                        6 => u32::from(memory.read_u8(transfer_address)),
-                        7 => load_signed_halfword(memory, transfer_address),
+                        3 => self.load_signed_byte(memory, transfer_address),
+                        4 => self.load_word(memory, transfer_address),
+                        5 => self.load_halfword(memory, transfer_address),
+                        6 => self.read_byte(memory, transfer_address),
+                        7 => self.load_signed_halfword(memory, transfer_address),
                         _ => unreachable!(),
                     };
+                    self.charge_internal(1);
                 }
             }
             return Ok(());
@@ -217,12 +231,11 @@ impl ThumbCpu {
 
                 if is_load {
                     self.registers[source_or_destination] =
-                        u32::from(memory.read_u8(transfer_address));
+                        self.read_byte(memory, transfer_address);
+                    self.charge_internal(1);
                 } else {
-                    memory.write_u8(
-                        transfer_address,
-                        self.registers[source_or_destination] as u8,
-                    );
+                    let value = self.registers[source_or_destination];
+                    self.write_byte(memory, transfer_address, value);
                 }
                 return Ok(());
             }
@@ -234,9 +247,11 @@ impl ThumbCpu {
             let address = self.registers[base].wrapping_add(offset);
 
             if is_load {
-                self.registers[source_or_destination] = load_word(memory, address);
+                self.registers[source_or_destination] = self.load_word(memory, address);
+                self.charge_internal(1);
             } else {
-                memory.write_u32(address & !3, self.registers[source_or_destination]);
+                let value = self.registers[source_or_destination];
+                self.write_word(memory, address, value, AccessKind::NonSequential);
             }
             return Ok(());
         }
@@ -249,12 +264,12 @@ impl ThumbCpu {
             let transfer_address = self.registers[base].wrapping_add(offset);
 
             if is_load {
-                self.registers[source_or_destination] = load_halfword(memory, transfer_address);
+                self.registers[source_or_destination] =
+                    self.load_halfword(memory, transfer_address);
+                self.charge_internal(1);
             } else {
-                memory.write_u16(
-                    transfer_address & !1,
-                    self.registers[source_or_destination] as u16,
-                );
+                let value = self.registers[source_or_destination];
+                self.write_halfword(memory, transfer_address, value);
             }
             return Ok(());
         }
@@ -268,9 +283,12 @@ impl ThumbCpu {
             // ARMv4: an empty list transfers only PC but still moves the base by 16 words.
             if encoded_list == 0 {
                 if load {
-                    self.registers[15] = memory.read_u32(initial_address & !3) & !1;
+                    let target = self.read_word(memory, initial_address, AccessKind::NonSequential);
+                    self.charge_internal(1);
+                    self.write_pc(target);
                 } else {
-                    memory.write_u32(initial_address & !3, address.wrapping_add(6));
+                    let value = address.wrapping_add(6);
+                    self.write_word(memory, initial_address, value, AccessKind::NonSequential);
                 }
                 self.registers[base_register] = initial_address.wrapping_add(0x40);
                 return Ok(());
@@ -279,12 +297,13 @@ impl ThumbCpu {
             let updated_base = initial_address.wrapping_add(encoded_list.count_ones() * 4);
             let first_register = encoded_list.trailing_zeros() as usize;
             let mut transfer_address = initial_address;
+            let mut access = AccessKind::NonSequential;
             for register in 0..8 {
                 if encoded_list & (1 << register) == 0 {
                     continue;
                 }
                 if load {
-                    self.registers[register] = memory.read_u32(transfer_address & !3);
+                    self.registers[register] = self.read_word(memory, transfer_address, access);
                 } else {
                     // A stored base is the original value only when it is the first register.
                     let value = if register == base_register && register != first_register {
@@ -292,9 +311,13 @@ impl ThumbCpu {
                     } else {
                         self.registers[register]
                     };
-                    memory.write_u32(transfer_address & !3, value);
+                    self.write_word(memory, transfer_address, value, access);
                 }
+                access = AccessKind::Sequential;
                 transfer_address = transfer_address.wrapping_add(4);
+            }
+            if load {
+                self.charge_internal(1);
             }
 
             if !load || encoded_list & (1 << base_register) == 0 {
@@ -319,7 +342,7 @@ impl ThumbCpu {
             }
             if self.condition_passed(condition) {
                 let offset = sign_extend(u32::from(opcode & 0x00FF), 8) << 1;
-                self.registers[15] = address.wrapping_add(4).wrapping_add(offset);
+                self.write_pc(address.wrapping_add(4).wrapping_add(offset));
             }
             return Ok(());
         }
@@ -335,7 +358,7 @@ impl ThumbCpu {
                 0 => {
                     let result = left.wrapping_add(right);
                     if destination == 15 {
-                        self.registers[15] = result & !1;
+                        self.write_pc(result);
                     } else {
                         self.registers[destination] = result;
                     }
@@ -343,7 +366,7 @@ impl ThumbCpu {
                 1 => self.set_sub_flags(left, right, left.wrapping_sub(right)),
                 2 => {
                     if destination == 15 {
-                        self.registers[15] = right & !1;
+                        self.write_pc(right);
                     } else {
                         self.registers[destination] = right;
                     }
@@ -362,6 +385,11 @@ impl ThumbCpu {
             let left = self.registers[destination];
             let right = self.registers[source_register];
             let carry_in = self.cpsr & FLAG_C != 0;
+            match operation {
+                2 | 3 | 4 | 7 => self.charge_internal(1), // register-specified shifts
+                13 => self.charge_internal(multiply_array_cycles(left, true)),
+                _ => {}
+            }
             let (result, write_result) = match operation {
                 0 => (left & right, true),
                 1 => (left ^ right, true),
@@ -443,13 +471,13 @@ impl ThumbCpu {
             let return_address = address.wrapping_add(2);
             let target = self.registers[14].wrapping_add(u32::from(opcode & 0x07FF) << 1);
             self.registers[14] = return_address | 1;
-            self.registers[15] = target & !1;
+            self.write_pc(target);
             return Ok(());
         }
 
         if opcode & 0xF800 == 0xE000 {
             let offset = sign_extend(u32::from(opcode & 0x07FF), 11) << 1;
-            self.registers[15] = address.wrapping_add(4).wrapping_add(offset);
+            self.write_pc(address.wrapping_add(4).wrapping_add(offset));
             return Ok(());
         }
 

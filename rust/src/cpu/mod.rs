@@ -6,12 +6,14 @@ use std::fmt;
 mod alu;
 mod arm;
 mod bios_hle;
+mod bus;
 #[cfg(test)]
 mod test_util;
 mod thumb;
 
 use alu::*;
 pub(crate) use bios_hle::{affine_matrix, integer_square_root};
+use bus::CodeFetches;
 
 pub const ROM_BASE: u32 = 0x0800_0000;
 const EWRAM_BASE: u32 = 0x0200_0000;
@@ -202,13 +204,17 @@ pub struct ThumbCpu {
     halt: Option<HaltState>,
     intr_wait_resumed: bool,
     idle_loop: Option<IdleLoop>,
+    /// Cycles charged to the running instruction so far.
+    cycles: u32,
+    code_fetches: CodeFetches,
 }
 
-// The idle-loop detector is a cache of recent execution; it restarts empty after a load.
+// The idle-loop detector is a cache of recent execution; it restarts empty after a load. The
+// cycle count starts again with every instruction, and states are only taken between them.
 impl_state!(ThumbCpu {
     registers, cpsr, user_bank, fiq_bank, irq_bank, svc_bank, abort_bank, undefined_bank,
     spsr_bank, halt, intr_wait_resumed,
-} skip { idle_loop });
+} skip { idle_loop, cycles, code_fetches });
 
 impl ThumbCpu {
     pub(crate) fn clear_idle_loop(&mut self) {
@@ -231,6 +237,8 @@ impl ThumbCpu {
             halt: None,
             intr_wait_resumed: false,
             idle_loop: None,
+            cycles: 0,
+            code_fetches: CodeFetches::Sequential,
         }
     }
 
@@ -300,24 +308,27 @@ impl ThumbCpu {
             return Ok(idle_cycles);
         }
 
-        // One fetch feeds the cycle count, the idle-loop check, and the decoder.
+        // One fetch feeds the idle-loop check and the decoder. It is charged below.
         let thumb = self.is_thumb();
         let opcode = if thumb {
             u32::from(memory.read_u16(faulting_pc & !1))
         } else {
             memory.read_u32(faulting_pc & !3)
         };
-        let cycles = self.instruction_cycles(opcode);
         let side_effect_free = self.side_effect_free_instruction(opcode);
+        self.cycles = 0;
+        self.code_fetches = CodeFetches::Sequential;
         let result = if thumb {
             self.step_thumb(memory, opcode as u16)
         } else {
             self.step_arm(memory, opcode)
         };
-        if result.is_err() {
+        if let Err(error) = result {
             self.registers[15] = faulting_pc;
-            return result.map(|_| cycles);
+            return Err(error);
         }
+        self.charge_code_fetches(memory, faulting_pc, thumb);
+        let cycles = self.cycles;
         self.track_idle_loop(faulting_pc, side_effect_free);
         memory.advance_video_cycles(cycles);
         Ok(cycles)
@@ -401,122 +412,6 @@ impl ThumbCpu {
             }
             _ => false,
         }
-    }
-
-    /// Cycles for `opcode`, the instruction at the program counter.
-    fn instruction_cycles(&self, opcode: u32) -> u32 {
-        if self.is_thumb() {
-            return self.thumb_instruction_cycles(opcode as u16);
-        }
-
-        let condition = (opcode >> 28) as u8;
-        if condition == 0xF || !self.condition_passed(condition) {
-            return 1;
-        }
-
-        if opcode & 0x0FF0_00F0 == 0x0120_0010 || opcode & 0x0E00_0000 == 0x0A00_0000 {
-            return 3;
-        }
-        if opcode & 0x0F00_0000 == 0x0F00_0000 {
-            return self.bios_instruction_cycles((opcode >> 16) & 0xFF);
-        }
-        if opcode & 0x0E00_0000 == 0x0800_0000 {
-            let count = (opcode & 0xFFFF).count_ones();
-            return count + if opcode & (1 << 20) != 0 { 2 } else { 1 };
-        }
-        if opcode & 0x0FC0_00F0 == 0x0000_0090 {
-            let multiplier = self.registers[((opcode >> 8) & 0xF) as usize];
-            return 1 + multiply_array_cycles(multiplier, true) + ((opcode >> 21) & 1);
-        }
-        if opcode & 0x0F80_00F0 == 0x0080_0090 {
-            let multiplier = self.registers[((opcode >> 8) & 0xF) as usize];
-            let signed = opcode & (1 << 22) != 0;
-            return 2 + multiply_array_cycles(multiplier, signed) + ((opcode >> 21) & 1);
-        }
-        if opcode & 0x0FB0_00F0 == 0x0100_0090 {
-            return 4;
-        }
-        if opcode & 0x0E00_0090 == 0x0000_0090 {
-            return if opcode & (1 << 20) != 0 { 3 } else { 2 };
-        }
-        if opcode & 0x0C00_0000 == 0x0400_0000 {
-            let is_load = opcode & (1 << 20) != 0;
-            let loads_pc = opcode & 0x0000_F000 == 0x0000_F000 && is_load;
-            return if is_load {
-                3 + u32::from(loads_pc) * 2
-            } else {
-                2
-            };
-        }
-        if opcode & 0x0C00_0000 == 0x0000_0000 {
-            let operation = (opcode >> 21) & 0xF;
-            let writes_result = !matches!(operation, 8..=11);
-            let destination = (opcode >> 12) & 0xF;
-            let register_shift = opcode & (1 << 25) == 0 && opcode & (1 << 4) != 0;
-            let pc_write = writes_result && destination == 15;
-            return 1 + u32::from(register_shift) + u32::from(pc_write) * 2;
-        }
-        1
-    }
-
-    fn thumb_instruction_cycles(&self, opcode: u16) -> u32 {
-        if opcode & 0xF000 == 0xD000 {
-            let condition = ((opcode >> 8) & 0xF) as u8;
-            if condition == 0xF {
-                return self.bios_instruction_cycles(u32::from(opcode & 0xFF));
-            }
-            if condition < 0xE && self.condition_passed(condition) {
-                return 3;
-            }
-            return 1;
-        }
-        if opcode & 0xF800 == 0xE000 || opcode & 0xF800 == 0xF800 {
-            return 3;
-        }
-        if opcode & 0xF800 == 0xF000 {
-            return 1;
-        }
-        if opcode & 0xFE00 == 0xB400 {
-            return 1 + (opcode & 0x00FF).count_ones() + u32::from(opcode & 0x0100 != 0);
-        }
-        if opcode & 0xFE00 == 0xBC00 {
-            let pops_pc = opcode & 0x0100 != 0;
-            return 2 + (opcode & 0x00FF).count_ones() + u32::from(pops_pc) * 3;
-        }
-        if opcode & 0xF000 == 0xC000 {
-            return 1 + (opcode & 0x00FF).count_ones();
-        }
-        if opcode & 0xFFC0 == 0x4340 {
-            let multiplier = self.registers[usize::from(opcode & 0x7)];
-            return 1 + multiply_array_cycles(multiplier, true);
-        }
-        if matches!(opcode & 0xF000, 0x5000 | 0x6000 | 0x7000 | 0x8000 | 0x9000) {
-            let is_load = if opcode & 0xF000 == 0x5000 {
-                opcode & 0x0E00 >= 0x0600 || opcode & 0x0E00 == 0x0A00
-            } else {
-                opcode & 0x0800 != 0
-            };
-            return if is_load { 3 } else { 2 };
-        }
-        if opcode & 0xF800 == 0x4800 {
-            return 3;
-        }
-        if opcode & 0xFC00 == 0x4400 {
-            let operation = (opcode >> 8) & 0x3;
-            if operation == 3 {
-                return 3;
-            }
-            if operation != 1 {
-                let destination = usize::from((opcode & 0x7) | ((opcode >> 4) & 0x8));
-                if destination == 15 {
-                    return 3;
-                }
-            }
-        }
-        if opcode & 0xFC00 == 0x4000 && matches!((opcode >> 6) & 0xF, 2 | 3 | 4 | 7) {
-            return 2;
-        }
-        1
     }
 
     fn condition_passed(&self, condition: u8) -> bool {
