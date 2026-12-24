@@ -52,10 +52,10 @@ export function movePlayTimes(renames: Map<string, string>) {
   if (moved) localStorage.setItem(PLAY_TIME_STORAGE_KEY, JSON.stringify(times))
 }
 
-/** "Not played yet", "< 1 min", "42 min", "3 h 05 min". */
-export function formatPlayTime(milliseconds: number): string {
+/** "Not played yet", "< 1 min", "42 min", "3 h 05 min". A game that was `started` has been played, even if no time was counted. */
+export function formatPlayTime(milliseconds: number, started = false): string {
   const minutes = Math.floor(milliseconds / 60_000)
-  if (milliseconds <= 0) return 'Not played yet'
+  if (milliseconds <= 0 && !started) return 'Not played yet'
   if (minutes < 1) return '< 1 min'
   if (minutes < 60) return `${minutes} min`
   return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')} min`
