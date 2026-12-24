@@ -37,7 +37,7 @@ The counts are a ratchet. A suite fails when its count drops below its `baseline
 | --- | ---: | ---: | --- |
 | Memory | 1374 | 1552 | |
 | I/O read | 52 | 130 | |
-| Timing | 310 | 2020 | Needs wait states (TIME-02) and the prefetch buffer (TIME-03). |
+| Timing | 315 | 2020 | Needs wait states (TIME-02) and the prefetch buffer (TIME-03). |
 | Timer count-up | 353 | 936 | |
 | Timer IRQ | 0 | 90 | |
 | Shifter | 140 | 140 | |

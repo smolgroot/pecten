@@ -98,5 +98,5 @@ The shares above were not taken with `perf`, which was not available on this mac
 Candidates for follow-up work, none of which may change emulated behavior:
 
 1. **Advance time in batches.** Every step visits all four timers, the sound FIFOs, the audio clock, and the display clock, although most steps reach no event. In these programs the timers are off, yet `timer_overflowed` alone takes 5–6% to report that nothing overflowed. Adding up cycles until the next event would avoid this, but register reads in between must still see the exact time.
-2. **Decode once.** `instruction_cycles`, `side_effect_free_instruction`, and the instruction itself each decode the same opcode. TIME-02 changes how cycles are counted, so do this with it or after it.
+2. **Decode once.** `side_effect_free_instruction` and the instruction itself each decode the same opcode. The profile above also shows `instruction_cycles`, a third decoder that is gone: instructions now count their own cycles.
 3. **Check for idle loops less often.** Every instruction is classified, but the result matters only while a loop is being tracked or when the instruction was a short backward branch.
