@@ -1,16 +1,20 @@
-import { hashRom } from './backupStorage'
-import { movePlayTimes } from './playStats'
+import { eraseSaves, hashRom } from './backupStorage'
+import { movePlayTimes, removePlayTime } from './playStats'
+import { withoutTag, withTag } from './tags'
 
 /** One ROM in the library. */
 export type SavedGame = {
   /** The hash of the ROM (`hashRom`). Entries of earlier versions have a random id until they are merged. */
   id: string
   name: string
-  playedAt: number
+  /** When the game was last started. Absent until it is started for the first time. */
+  playedAt?: number
   screenshot: string
   rom: ArrayBuffer
   /** Pinned to the top of the library. Absent on entries stored before favorites existed. */
   favorite?: boolean
+  /** In the order they were added. Absent on entries stored before tags existed. */
+  tags?: string[]
 }
 
 // Named before the rename to Pecten; kept so stored data stays readable.
@@ -26,7 +30,11 @@ function openDatabase() {
   })
 }
 
-const newestFirst = (a: SavedGame, b: SavedGame) => b.playedAt - a.playedAt
+/** The name a game gets from its ROM file. */
+export const gameNameFromFile = (fileName: string) => fileName.replace(/\.(gba|bin)$/i, '')
+
+/** The last game started first, and games never started at the end. */
+export const newestFirst = (a: SavedGame, b: SavedGame) => (b.playedAt ?? 0) - (a.playedAt ?? 0)
 
 export async function getSavedGames(): Promise<SavedGame[]> {
   const database = await openDatabase()
@@ -48,7 +56,7 @@ async function changeLibrary(change: (store: IDBObjectStore) => void) {
   return new Promise<void>((resolve, reject) => {
     const transaction = database.transaction(STORE_NAME, 'readwrite')
     transaction.oncomplete = () => { database.close(); resolve() }
-    transaction.onerror = () => { database.close(); reject(transaction.error) }
+    // Every failure ends here. The error event comes earlier, when the transaction may not have its error yet.
     transaction.onabort = () => { database.close(); reject(transaction.error ?? new Error('Updating the library was aborted by the browser.')) }
     change(transaction.objectStore(STORE_NAME))
   })
@@ -115,6 +123,20 @@ export async function saveGame({ name, rom, screenshot }: { name: string; rom: U
   }))
 }
 
+/**
+ * Adds a ROM without starting it. When the library already has it, changes nothing and returns the name it
+ * has there.
+ */
+export async function addUnplayedGame(name: string, rom: ArrayBuffer): Promise<string | undefined> {
+  const id = await hashRom(new Uint8Array(rom))
+  let knownAs: string | undefined
+  await updateEntry(id, (stored) => {
+    knownAs = stored?.name
+    return stored ? undefined : { id, name, screenshot: '', rom }
+  })
+  return knownAs
+}
+
 /** Records that a game was started. The name it was started under is kept, because its play time is counted under it. */
 export async function markSavedGamePlayed(id: string, name: string) {
   await changeEntry(id, (stored) => ({ ...stored, name, playedAt: Date.now() }))
@@ -170,6 +192,7 @@ function mergeCopies(id: string, copies: SavedGame[]): SavedGame {
     id,
     screenshot: copies.find((game) => game.screenshot)?.screenshot ?? '',
     favorite: copies.some((game) => game.favorite),
+    tags: copies.flatMap((game) => game.tags ?? []).reduce(withTag, []),
   }
 }
 
@@ -191,6 +214,16 @@ async function replaceSavedGames(expected: SavedGame[], games: SavedGame[]) {
   return replaced
 }
 
+/** Erases the stored save, save states, and automatic snapshot of a game, and its play time unless another entry has its name. */
+export async function eraseGameProgress(id: string, name: string, romHash: string) {
+  // Read first, so that nothing is erased when the browser cannot read the library.
+  const games = await getSavedGames()
+  // The page may show a name that has changed since.
+  const currentName = games.find((game) => game.id === id)?.name ?? name
+  await eraseSaves(romHash)
+  if (!games.some((game) => game.id !== id && game.name === currentName)) removePlayTime(currentName)
+}
+
 /** Rejects with `MissingGameError` when there is no such entry. */
 export async function deleteSavedGame(id: string) {
   let found = false
@@ -207,4 +240,12 @@ export async function deleteSavedGame(id: string) {
 
 export async function setSavedGameFavorite(id: string, favorite: boolean) {
   await changeEntry(id, (stored) => ({ ...stored, favorite }))
+}
+
+export async function addSavedGameTag(id: string, tag: string) {
+  await changeEntry(id, (stored) => ({ ...stored, tags: withTag(stored.tags ?? [], tag) }))
+}
+
+export async function removeSavedGameTag(id: string, tag: string) {
+  await changeEntry(id, (stored) => ({ ...stored, tags: withoutTag(stored.tags ?? [], tag) }))
 }

@@ -27,8 +27,9 @@ export class LaunchCancelledError extends Error {
  * - `protected`: the stored save was not loaded, and nothing is stored.
  * - `asking`: as `protected`, and the game has saved, so the player has to decide.
  * - `declined`: as `asking`, but the player chose to keep the stored save.
+ * - `discarded`: the player erased the progress of this game, and nothing is stored any more.
  */
-export type SavePhase = 'open' | 'protected' | 'asking' | 'declined'
+export type SavePhase = 'open' | 'protected' | 'asking' | 'declined' | 'discarded'
 
 /**
  * Stores what one launched game saves. It belongs to the launch rather than to the play page, so
@@ -40,6 +41,11 @@ export class SaveSession {
   private clockWithheld = false
   /** Set once the player has agreed, so later saves replace a rejected one too. */
   private replaceRejected = false
+  /** Changes that are being stored, or that the browser refused to store. */
+  private unstored: SaveChanges = {}
+  /** When the save memory in `unstored` was saved, so that storing it late does not make it look newer. */
+  private unstoredSavedAt = 0
+  private readonly running = new Set<Promise<unknown>>()
   private readonly listeners = new Set<() => void>()
   private readonly romHash: string
   private readonly backupType: string
@@ -67,8 +73,36 @@ export class SaveSession {
       if (changes.data && this.phase === 'protected') this.setPhase('asking')
       return false
     }
-    await storeBackup(this.romHash, this.backupType, changes, { replaceRejected: this.replaceRejected })
+    Object.assign(this.unstored, changes)
+    if (changes.data) this.unstoredSavedAt = Date.now()
+    await this.track(this.storeUnstored())
     return true
+  }
+
+  /** Waits until everything handed to `store` is stored, and tries again what the browser refused. Rejects when it still refuses. */
+  async settle() {
+    while (this.running.size > 0) await Promise.allSettled(this.running)
+    if (this.phase === 'open' && Object.keys(this.unstored).length > 0) await this.track(this.storeUnstored())
+  }
+
+  /** Stores nothing from here on, because the player erased the progress of this game. */
+  discard() {
+    this.unstored = {}
+    this.setPhase('discarded')
+  }
+
+  private async storeUnstored() {
+    const changes = { ...this.unstored }
+    await storeBackup(this.romHash, this.backupType, changes, { replaceRejected: this.replaceRejected, ...(changes.data ? { savedAt: this.unstoredSavedAt } : {}) })
+    // The game may have saved again in the meantime.
+    if (this.unstored.data === changes.data) delete this.unstored.data
+    if (this.unstored.clockOffset === changes.clockOffset) delete this.unstored.clockOffset
+  }
+
+  private track<T>(work: Promise<T>): Promise<T> {
+    const tracked = work.finally(() => this.running.delete(tracked))
+    this.running.add(tracked)
+    return tracked
   }
 
   /** The player keeps the stored save. They are not asked again, but may still `replace` it. */
@@ -80,13 +114,18 @@ export class SaveSession {
    * The player agrees to replace the stored save: stores the game's save now, and its changes from
    * here on. When that fails, the stored save is still there and stays protected.
    */
-  async replace(game: Pick<PectenEmulator, 'backup_data' | 'clock_offset'>) {
+  replace(game: Pick<PectenEmulator, 'backup_data' | 'clock_offset'>) {
+    return this.track(this.replaceStored(game))
+  }
+
+  private async replaceStored(game: Pick<PectenEmulator, 'backup_data' | 'clock_offset'>) {
     do {
       const changes: SaveChanges = { data: game.backup_data() }
       if (this.clockWithheld) changes.clockOffset = game.clock_offset()
       this.saveWithheld = false
       await storeBackup(this.romHash, this.backupType, changes, { replaceRejected: true })
-      // The game may have saved again in the meantime.
+      // The game may have been closed for good, or have saved again, in the meantime.
+      if (this.getPhase() === 'discarded') return
     } while (this.saveWithheld)
     this.replaceRejected = true
     this.setPhase('open')

@@ -1,9 +1,13 @@
 import type { SavedGame } from './savedGames'
 
-const GBA_BOX_ART_URL = 'https://thumbnails.libretro.com/Nintendo%20-%20Game%20Boy%20Advance/Named_Boxarts/'
+/** The GitHub mirror of the libretro box art. Its responses can be read (CORS), unlike those of the libretro site. */
+export const BOX_ART_MIRROR_URL = 'https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance/master/Named_Boxarts/'
+/** Where libretro box art comes from, in the order to try. vite.config.ts names these sites too. */
+export const BOX_ART_URLS = [BOX_ART_MIRROR_URL, 'https://thumbnails.libretro.com/Nintendo%20-%20Game%20Boy%20Advance/Named_Boxarts/']
 
-export function gbaBoxArtUrl(name: string) {
-  return `${GBA_BOX_ART_URL}${encodeURIComponent(name)}.png`
+/** The addresses of a libretro cover, in the order to try. */
+export function gbaBoxArtUrls(name: string) {
+  return BOX_ART_URLS.map((url) => `${url}${encodeURIComponent(name)}.png`)
 }
 
 export type FeaturedGame = {
@@ -48,12 +52,12 @@ export function localBoxArtUrl(game: FeaturedGame, baseUrl = '/') {
 
 /**
  * Cover images to try in order for a ROM name: the bundled thumbnail when it is a featured cartridge (homebrew
- * such as Diamond Hands has no libretro art), then the libretro thumbnail.
+ * such as Diamond Hands has no libretro art), then the libretro thumbnails.
  */
 export function boxArtSources(name: string, baseUrl = '/', featured: FeaturedGame[] = FEATURED_GAMES) {
   const title = normalizeGameTitle(name)
   const match = featured.find((game) => game.aliases.some((alias) => normalizeGameTitle(alias) === title))
-  return [...(match ? [localBoxArtUrl(match, baseUrl)] : []), gbaBoxArtUrl(name)]
+  return [...(match ? [localBoxArtUrl(match, baseUrl)] : []), ...gbaBoxArtUrls(name)]
 }
 
 /** One cover in the home page cover flow. */
@@ -67,8 +71,8 @@ export type ShowcaseItem = {
 }
 
 /**
- * Every game in the library, newest first and one cover per game, followed by the featured cartridges never
- * played here. Expects `games` newest first, as `getSavedGames` returns them.
+ * Every game in the library, last played first and one cover per game, followed by the featured cartridges
+ * that are not in it. Expects `games` newest first, as `getSavedGames` returns them.
  */
 export function buildShowcase(featured: FeaturedGame[], games: SavedGame[]): ShowcaseItem[] {
   const featuredByTitle = new Map(featured.flatMap((game) => game.aliases.map((alias) => [normalizeGameTitle(alias), game] as const)))

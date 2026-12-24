@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { FEATURED_GAMES, boxArtSources, buildShowcase, displayGameTitle, gbaBoxArtUrl, normalizeGameTitle } from './featuredGames'
+import { FEATURED_GAMES, boxArtSources, buildShowcase, displayGameTitle, gbaBoxArtUrls, normalizeGameTitle } from './featuredGames'
 import type { SavedGame } from './savedGames'
 
 function savedGame(name: string, playedAt = 0): SavedGame {
@@ -46,11 +46,14 @@ describe('buildShowcase', () => {
 })
 
 describe('boxArtSources', () => {
-  it('tries the bundled cover before the libretro thumbnail for featured games', () => {
-    expect(boxArtSources('Diamond Hands (World)', '/gba/')).toEqual(['/gba/boxart/diamond-hands.webp', gbaBoxArtUrl('Diamond Hands (World)')])
+  it('tries the bundled cover before the libretro thumbnails for featured games', () => {
+    expect(boxArtSources('Diamond Hands (World)', '/gba/')).toEqual(['/gba/boxart/diamond-hands.webp', ...gbaBoxArtUrls('Diamond Hands (World)')])
   })
 
-  it('only uses the libretro thumbnail for unknown games', () => {
-    expect(boxArtSources('Some Other Game (USA)')).toEqual([gbaBoxArtUrl('Some Other Game (USA)')])
+  it('tries the GitHub mirror, then the libretro site, for other games', () => {
+    expect(boxArtSources('Some Other Game (USA)')).toEqual([
+      'https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance/master/Named_Boxarts/Some%20Other%20Game%20(USA).png',
+      'https://thumbnails.libretro.com/Nintendo%20-%20Game%20Boy%20Advance/Named_Boxarts/Some%20Other%20Game%20(USA).png',
+    ])
   })
 })

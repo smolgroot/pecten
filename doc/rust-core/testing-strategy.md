@@ -63,7 +63,7 @@ GBA_FUZZ_SCALE=50 RUSTFLAGS="-C overflow-checks=on" cargo test --release --test 
 
 ## Frontend tests
 
-`pnpm test` runs Vitest, in jsdom unless a file says otherwise, over `src/**/*.test.{ts,tsx}`: keyboard and touch input (`keypad.test.ts`, `TouchControls.test.tsx`), the audio worklet and output lifecycle (`audio.test.ts`), stored saves and their clock setting (`backupStorage.test.ts`, on an in-memory stand-in for IndexedDB), the ROM library and the merging of its duplicates (`useLibrary.test.tsx`, `lastPlayed.test.tsx`), and the home page cover flow (`coverFlowMotion.test.ts` for the scrolling physics, `featuredGames.test.ts` for matching library ROMs to featured cartridges).
+`pnpm test` runs Vitest, in jsdom unless a file says otherwise, over `src/**/*.test.{ts,tsx}`: keyboard and touch input (`keypad.test.ts`, `TouchControls.test.tsx`), the audio worklet and output lifecycle (`audio.test.ts`), stored saves and their clock setting (`backupStorage.test.ts`, on an in-memory stand-in for IndexedDB), the ROM library and the merging of its duplicates (`useLibrary.test.tsx`, `lastPlayed.test.tsx`), the My Library page (`LibraryPage.test.tsx`, and `libraryView.test.ts` for searching, filtering, and sorting), deleting a game that is still loaded (`deleteLoadedGame.test.tsx`), play time (`playStats.test.ts`), covers kept for offline use (`coverCache.test.ts`), and the home page cover flow (`coverFlowMotion.test.ts` for the scrolling physics, `featuredGames.test.ts` for matching library ROMs to featured cartridges).
 
 ## Commercial ROMs
 

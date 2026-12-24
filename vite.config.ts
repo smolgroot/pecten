@@ -12,6 +12,16 @@ export default defineConfig({
       registerType: 'autoUpdate',
       workbox: {
         navigateFallbackDenylist: [/^\/docs(?:\/|$)/],
+        runtimeCaching: [{
+          urlPattern: /^https:\/\/(?:raw\.githubusercontent\.com\/libretro-thumbnails|thumbnails\.libretro\.com)\/.*\.png$/,
+          handler: 'CacheFirst',
+          options: {
+            cacheName: 'libretro-covers',
+            matchOptions: { ignoreVary: true },
+            // The status of these responses cannot be read here, so src/coverCache.ts stores the covers that loaded.
+            plugins: [{ cacheWillUpdate: async () => null }],
+          },
+        }],
       },
       includeAssets: [
         'favicon.svg',

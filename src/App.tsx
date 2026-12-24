@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent } from 'react'
 import { ArrowDownToLine, ArrowLeft, Blend, BookOpen, ChevronRight, Clock, CodeXml, Download, Feather, Gamepad2, Grid3x3, HardDrive, House, Info, Maximize, Menu, Minimize, Palette, Pause, Play, Rabbit, Rocket, Save, Settings, Square, Upload, Turtle, VibrateOff, Volume2, VolumeX, X, Zap, type LucideProps } from 'lucide-react'
-import { Link, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { loadPecten, type PectenEmulator } from './wasmBridge'
-import type { SavedGame } from './savedGames'
-import { useLibrary } from './useLibrary'
+import { gameNameFromFile, type SavedGame } from './savedGames'
+import { useLibrary, type WithGameClosed } from './useLibrary'
 import { LibraryPage } from './LibraryPage'
 import { GameBoxArt } from './GameBoxArt'
 import { describeError } from './describeError'
@@ -223,9 +223,49 @@ function App() {
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const [activeGame, setActiveGame] = useState<ActiveGame | null>(null)
-  const library = useLibrary()
-  const { games: savedGames, add: addToLibrary, markPlayed, updateScreenshot } = library
   const [appStatus, setAppStatus] = useState('Initializing WebAssembly')
+  // The game in `activeGame`, for work that goes on across renders.
+  const activeGameRef = useRef<ActiveGame | null>(null)
+  // Launches and deletions share one count, so that a launch can tell whether its game was deleted since it began.
+  const launchOrderRef = useRef(0)
+  // The place in that count of the last deletion of each ROM hash, or Infinity while it is being deleted.
+  const deletionOrderRef = useRef(new Map<string, number>())
+  const withGameClosed = useCallback<WithGameClosed>(async (romHash, { keepProgress }, change) => {
+    // Launches of this game are cancelled until the change is done.
+    deletionOrderRef.current.set(romHash, Infinity)
+    try {
+      const game = activeGameRef.current
+      if (game?.romHash === romHash) {
+        if (keepProgress) {
+          // The play page has stored its changes when it closed; this picks up any made since.
+          const tracker = saveTrackerRef.current ?? new SaveTracker(game.emulator, (changes) => {
+            // `settle` tries again and reports the error.
+            void game.saves.store(changes).catch(() => undefined)
+          })
+          tracker.flush()
+          await game.saves.settle()
+        } else {
+          game.saves.discard()
+        }
+        // Another game may have replaced it in the meantime.
+        if (activeGameRef.current === game) {
+          // Closing the game would lose a new save that the player still has to decide about.
+          if (game.saves.getPhase() === 'asking') throw new Error(`${game.name} has a new save that is not stored. Go back to the game and choose whether it replaces the stored save, or also delete its saves.`)
+          saveTrackerRef.current?.close()
+          retiredEmulatorsRef.current.push(game.emulator)
+          emulatorRef.current = null
+          activeGameRef.current = null
+          setActiveGame(null)
+          setAppStatus(`Closed ${game.name}`)
+        }
+      }
+      await change()
+    } finally {
+      deletionOrderRef.current.set(romHash, ++launchOrderRef.current)
+    }
+  }, [])
+  const library = useLibrary({ withGameClosed })
+  const { games: savedGames, add: addToLibrary, markPlayed, updateScreenshot } = library
   const [romLoadLog, setRomLoadLog] = useState<string | null>(null)
   const [launchQuestion, setLaunchQuestion] = useState<LaunchQuestion | null>(null)
   const launchAnswerRef = useRef<((answer: SaveProblemAnswer) => void) | null>(null)
@@ -259,6 +299,7 @@ function App() {
       saveTracker.current?.close()
       emulatorRef.current?.free()
       emulatorRef.current = null
+      activeGameRef.current = null
       for (const emulator of retiredEmulators.current.splice(0)) emulator.free()
     }
   }, [])
@@ -281,9 +322,14 @@ function App() {
   /**
    * With `resume`, continues from the snapshot taken when this ROM last stopped, if there is one.
    * `importedSave` replaces the stored save. When the launch fails, or the
-   * player cancels it because the stored save cannot be loaded, the previous game goes on.
+   * player cancels it because the stored save cannot be loaded, the previous game goes on. Deleting
+   * the game meanwhile cancels its launch.
    */
   async function executeRom(rom: Uint8Array, name: string, { resume = false, importedSave }: { resume?: boolean; importedSave?: Uint8Array } = {}) {
+    const launchOrder = ++launchOrderRef.current
+    const cancelIfDeleted = () => {
+      if ((deletionOrderRef.current.get(romHash) ?? 0) > launchOrder) throw new LaunchCancelledError()
+    }
     const wasm = await loadPecten()
     const info = wasm.inspect_rom(rom)
     // Restoring a suspended state below cancels the boot animation.
@@ -333,10 +379,13 @@ function App() {
       pixels = emulator.step_frame()
       if (importedSave) {
         // A snapshot keeps the game's memory from before the import, which would overwrite it.
+        cancelIfDeleted()
         await deleteSuspendState(romHash)
+        cancelIfDeleted()
         // Stored last, so a failed import leaves the previous save in place.
         await storeBackup(romHash, backupType, { data: importedSave }, { replaceRejected: true })
       }
+      cancelIfDeleted()
     } catch (error) {
       emulator.free()
       previousSaves?.resume()
@@ -346,7 +395,8 @@ function App() {
     if (emulatorRef.current) retiredEmulatorsRef.current.push(emulatorRef.current)
     emulatorRef.current = emulator
     const status = `${info}: ${hasVisibleVideo(pixels) ? 'running' : 'no video output yet'}${saveStatus}`
-    setActiveGame({ launchId: ++launchIdRef.current, name, status, pixels, emulator, rom, romHash, backupType, saves })
+    activeGameRef.current = { launchId: ++launchIdRef.current, name, status, pixels, emulator, rom, romHash, backupType, saves }
+    setActiveGame(activeGameRef.current)
     setAppStatus(status)
     return pixels
   }
@@ -365,7 +415,7 @@ function App() {
     try {
       const rom = new Uint8Array(await file.arrayBuffer())
       romSize = rom.byteLength
-      const name = file.name.replace(/\.(gba|bin)$/i, '')
+      const name = gameNameFromFile(file.name)
       stage = 'validating and executing ROM'
       setRomLoadLog(null)
       const pixels = await executeRom(rom, name, { resume: true })
@@ -432,8 +482,8 @@ function App() {
           <img src={`${import.meta.env.BASE_URL}logo.png`} alt="" /><span>PECTEN</span>
         </Link>
         <nav className="header-nav" aria-label="Main navigation">
-          <NavLink to="/saved-games" className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'}>
-            Saved games <span className="saved-count">{savedGames.length}</span>
+          <NavLink to="/library" className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'}>
+            My Library <span className="saved-count">{savedGames.length}</span>
           </NavLink>
           <a className="nav-icon-link" href={DOCS_URL} aria-label="Documentation" title="Documentation"><BookOpen size={18} /></a>
           <a className="nav-icon-link" href={SOURCE_URL} target="_blank" rel="noreferrer" aria-label="Star Pecten on GitHub" title="Star Pecten on GitHub"><GithubMark /></a>
@@ -445,7 +495,8 @@ function App() {
         <Routes>
           <Route path="/" element={<HomePage savedGames={savedGames} onLoad={triggerLoad} onResume={resumeGame} onQuickStart={quickStart} />} />
           <Route path="/play" element={<EmulatorPage key={activeGame?.launchId ?? 'empty'} game={activeGame} status={appStatus} errorLog={romLoadLog} settings={settings} onSettingsChange={updateSettings} onLoad={triggerLoad} onRuntimeError={setAppStatus} saveTrackerRef={saveTrackerRef} onImportSave={importSave} onSnapshot={updateLibraryScreenshot} />} />
-          <Route path="/saved-games" element={<LibraryPage library={library} onPlay={resumeGame} onError={setAppStatus} />} />
+          <Route path="/library" element={<LibraryPage library={library} onPlay={resumeGame} onError={setAppStatus} />} />
+          <Route path="/saved-games" element={<Navigate to="/library" replace />} />
           <Route path="*" element={<HomePage savedGames={savedGames} onLoad={triggerLoad} onResume={resumeGame} onQuickStart={quickStart} />} />
         </Routes>
       </main>
@@ -462,6 +513,7 @@ function App() {
 }
 
 function HomePage({ savedGames, onLoad, onResume, onQuickStart }: { savedGames: SavedGame[]; onLoad: () => void; onResume: (game: SavedGame) => void; onQuickStart: (item: ShowcaseItem) => void }) {
+  const recent = savedGames.flatMap((game) => game.playedAt === undefined ? [] : [{ game, playedAt: game.playedAt }]).slice(0, 3)
   return (
     <div className="home-page">
       <section className="hero-section">
@@ -470,7 +522,7 @@ function HomePage({ savedGames, onLoad, onResume, onQuickStart }: { savedGames: 
           <p className="hero-description">A Game Boy Advance playground powered by Rust and WebAssembly. Bring a ROM and pick up where you left off.</p>
           <div className="hero-actions">
             <button className="primary-button" onClick={onLoad}><ArrowDownToLine size={18} /> Load ROM</button>
-            <Link className="secondary-button" to="/saved-games"><HardDrive size={17} /> Saved games <ChevronRight size={16} /></Link>
+            <Link className="secondary-button" to="/library"><HardDrive size={17} /> My Library <ChevronRight size={16} /></Link>
           </div>
           <div className="hero-links">
             <a href={DOCS_URL}><BookOpen size={15} /> Documentation <ArrowLeft className="link-arrow" size={13} /></a>
@@ -484,15 +536,15 @@ function HomePage({ savedGames, onLoad, onResume, onQuickStart }: { savedGames: 
         <CoverFlow items={buildShowcase(FEATURED_GAMES, savedGames)} onLaunch={onQuickStart} />
       </section>
       <section className="library-strip">
-        <div className="section-heading"><div><p className="eyebrow">YOUR LIBRARY</p><h2>Recently played</h2></div><Link to="/saved-games" className="text-link">View library <ChevronRight size={16} /></Link></div>
-        {savedGames.length ? (
-          <div className="recent-grid">{savedGames.slice(0, 3).map((game) => (
+        <div className="section-heading"><div><p className="eyebrow">MY LIBRARY</p><h2>Recently played</h2></div><Link to="/library" className="text-link">View library <ChevronRight size={16} /></Link></div>
+        {recent.length ? (
+          <div className="recent-grid">{recent.map(({ game, playedAt }) => (
             <button className="recent-game" key={game.id} onClick={() => onResume(game)}>
               <GameBoxArt key={game.name} name={game.name} fallback={game.screenshot} alt={`${game.name} artwork`} />
-              <span><strong>{game.name}</strong><small>{formatSavedDate(game.playedAt)}</small></span><ChevronRight size={17} />
+              <span><strong>{game.name}</strong><small>{formatSavedDate(playedAt)}</small></span><ChevronRight size={17} />
             </button>
           ))}</div>
-        ) : <div className="empty-library"><Gamepad2 size={20} /><span>Your library is ready for its first game.</span></div>}
+        ) : <div className="empty-library"><Gamepad2 size={20} /><span>{savedGames.length ? 'Games you start will appear here.' : 'Your library is ready for its first game.'}</span></div>}
       </section>
     </div>
   )
@@ -759,7 +811,7 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
       last = now
       // A long gap means the device slept or the timer was throttled; do not count it.
       if (elapsed > PLAY_TIME_TICK_MS * 3) return
-      if (pausedRef.current || game.saves.getPhase() === 'asking' || runtimeErrorRef.current || document.visibilityState !== 'visible') return
+      if (pausedRef.current || ['asking', 'discarded'].includes(game.saves.getPhase()) || runtimeErrorRef.current || document.visibilityState !== 'visible') return
       addPlayTime(game.name, elapsed)
     }
     const timer = window.setInterval(tick, PLAY_TIME_TICK_MS)
