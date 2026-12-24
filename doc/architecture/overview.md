@@ -187,9 +187,15 @@ The app shell owns user experience: controls, canvas presentation, input handlin
 | `storedSave.ts`, `StoredSaveDialogs.tsx` | Loads the stored save at launch, and protects one that could not be loaded |
 | `localTime.ts` | Local time for the cartridge clock |
 | `backupStorage.ts`, `savedGames.ts` | IndexedDB storage for saves and states, and for the ROM library; both identify a ROM by the hash of its contents |
+| `useLibrary.ts` | The state of the ROM library and every change to it, including the merging of duplicates |
+| `libraryView.ts` | Searches, filters, and sorts the library |
+| `playStats.ts` | Play time of each game, in local storage |
 | `tags.ts`, `TagEditor.tsx` | The rules for game tags, and the controls to change them |
 | `addRoms.ts`, `AddRomsControls.tsx` | Adds ROM files to the library without starting them, one at a time |
 | `LibraryPage.tsx`, `GameCard.tsx`, `SelectionControls.tsx` | My Library, and changing several of its games together |
+| `LibraryDialog.tsx`, `DeleteGamesDialog.tsx` | The frame of the dialogs of My Library, and the confirmation before games are deleted |
+| `bulkProgress.ts`, `BulkReport.tsx` | Progress and report of adding, deleting, or tagging several games |
+| `GameBoxArt.tsx` | The cover of a game: box art, else its screenshot, else its title or the logo |
 | `CoverFlow.tsx`, `coverFlowMotion.ts`, `featuredGames.ts` | Home page cover flow |
 | `touchThemes.ts` | Touch-control colour themes (palettes in `App.css`) |
 | `InstallPrompt.tsx` | PWA install prompt |
