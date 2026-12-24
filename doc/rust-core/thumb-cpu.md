@@ -96,7 +96,11 @@ An instruction costs the sum of the accesses it makes and its internal cycles. `
 
 *m* is 1 to 4, from the multiplier's early termination. An empty register list transfers one word, PC.
 
-`MemoryMap::access_cycles` (`rust/src/memory/access.rs`) prices every access from its address, width, and N or S kind. It is the only place that does. **Every region still costs 1 cycle per access**: cartridge and device wait states (TIME-02) and the prefetch buffer (TIME-03) are not modeled. DMA, BIOS services, open-bus values, rendering, and host reads are not CPU accesses and are not charged there.
+`MemoryMap::access_cycles` (`rust/src/memory/access.rs`) prices every access from its address, width, and N or S kind. It is the only place that does. The table holds when every access takes 1 cycle, as in internal work RAM. In external work RAM, palette RAM, and VRAM, each N or S takes the [cost of the region](./memory-map.md#access-costs), for opcode fetches and data alike. A refill is priced at the target: a `BX` from internal work RAM to ARM code in external work RAM takes 1 + 6 + 6 cycles.
+
+**Not modeled:** cartridge ROM and save memory still cost 1 cycle per access, whatever `WAITCNT` says (TIME-02), and there is no prefetch buffer (TIME-03). Accesses to palette RAM and VRAM never wait for the display, although hardware adds a cycle while it is drawing from that memory.
+
+DMA, BIOS services, open-bus values, rendering, and host reads are not CPU accesses and are not charged there.
 
 How the opcode fetches are charged:
 - Each instruction pays for one fetch, at the address the pipeline has reached: 8 bytes ahead in ARM state, 4 in Thumb state. No fetch is owed to the next instruction, so save states hold no timing state.
