@@ -1,5 +1,6 @@
 import { hashRom } from './backupStorage'
 import { movePlayTimes } from './playStats'
+import { withoutTag, withTag } from './tags'
 
 /** One ROM in the library. */
 export type SavedGame = {
@@ -12,6 +13,8 @@ export type SavedGame = {
   rom: ArrayBuffer
   /** Pinned to the top of the library. Absent on entries stored before favorites existed. */
   favorite?: boolean
+  /** In the order they were added. Absent on entries stored before tags existed. */
+  tags?: string[]
 }
 
 // Named before the rename to Pecten; kept so stored data stays readable.
@@ -170,6 +173,7 @@ function mergeCopies(id: string, copies: SavedGame[]): SavedGame {
     id,
     screenshot: copies.find((game) => game.screenshot)?.screenshot ?? '',
     favorite: copies.some((game) => game.favorite),
+    tags: copies.flatMap((game) => game.tags ?? []).reduce(withTag, []),
   }
 }
 
@@ -197,4 +201,12 @@ export async function deleteSavedGame(id: string) {
 
 export async function setSavedGameFavorite(id: string, favorite: boolean) {
   await updateEntry(id, (stored) => stored && { ...stored, favorite })
+}
+
+export async function addSavedGameTag(id: string, tag: string) {
+  await updateEntry(id, (stored) => stored && { ...stored, tags: withTag(stored.tags ?? [], tag) })
+}
+
+export async function removeSavedGameTag(id: string, tag: string) {
+  await updateEntry(id, (stored) => stored && { ...stored, tags: withoutTag(stored.tags ?? [], tag) })
 }
