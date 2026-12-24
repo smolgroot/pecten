@@ -52,6 +52,14 @@ export function movePlayTimes(renames: Map<string, string>) {
   if (moved) localStorage.setItem(PLAY_TIME_STORAGE_KEY, JSON.stringify(times))
 }
 
+/** Forgets the time played under a name. Throws when the browser refuses it. */
+export function removePlayTime(name: string) {
+  const times = readAll()
+  if (times[name] === undefined) return
+  delete times[name]
+  localStorage.setItem(PLAY_TIME_STORAGE_KEY, JSON.stringify(times))
+}
+
 /** "Not played yet", "< 1 min", "42 min", "3 h 05 min". A game that was `started` has been played, even if no time was counted. */
 export function formatPlayTime(milliseconds: number, started = false): string {
   const minutes = Math.floor(milliseconds / 60_000)

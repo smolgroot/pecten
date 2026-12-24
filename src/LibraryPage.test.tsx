@@ -2,6 +2,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { hashRom } from './backupStorage'
 import { fakeIndexedDB } from './fakeIndexedDB'
 import { LibraryPage } from './LibraryPage'
 import type { SavedGame } from './savedGames'
@@ -15,6 +16,8 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 const SCREENSHOT = 'data:image/png;base64,AAAA'
 
 let records: Map<string, unknown>
+let backups: Map<string, unknown>
+let states: Map<string, unknown>
 let faults: { reads?: Error; writes?: Error }
 let container: HTMLDivElement
 let root: Root
@@ -31,7 +34,7 @@ const core = {
 const loadCore = async () => core
 
 function Page() {
-  return <LibraryPage library={useLibrary(loadCore)} onPlay={onPlay} onError={onError} />
+  return <LibraryPage library={useLibrary({ loadCore })} onPlay={onPlay} onError={onError} />
 }
 
 /** A made-up ROM hash for each name, so that every game is a ROM of its own. */
@@ -81,8 +84,10 @@ function change(element: HTMLInputElement | HTMLSelectElement, value: string) {
 
 beforeEach(() => {
   records = new Map()
+  backups = new Map()
+  states = new Map()
   faults = {}
-  vi.stubGlobal('indexedDB', fakeIndexedDB({ 'gba-wasm-library/games': records }, faults))
+  vi.stubGlobal('indexedDB', fakeIndexedDB({ 'gba-wasm-library/games': records, 'gba-wasm-saves/backups': backups, 'gba-wasm-saves/states': states }, faults))
   localStorage.clear()
   onPlay.mockClear()
   onError.mockClear()
@@ -214,6 +219,118 @@ describe('deleting from the menu', () => {
     click('Delete')
     await eventually(() => expect(onError).toHaveBeenCalledExactlyOnceWith('Could not delete the game: disk full'))
     expect(shown()).toEqual(['Alpha', 'Beta'])
+  })
+})
+
+describe('the progress of a deleted game', () => {
+  const erase = () => document.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')!
+  const playTimes = () => JSON.parse(localStorage.getItem('pecten.playTime')!) as unknown
+
+  function storeProgress(romHash: string) {
+    backups.set(romHash, { romHash })
+    for (const slot of [0, 1, 2, 3]) states.set(`${romHash}:${slot}`, { id: `${romHash}:${slot}` })
+  }
+
+  async function askToDelete(name: string) {
+    control(`Options for ${name}`).focus()
+    click(`Options for ${name}`)
+    click('Delete')
+    await eventually(() => expect(erase()).not.toBeNull())
+  }
+
+  beforeEach(() => {
+    for (const name of ['Alpha', 'Beta']) {
+      store(name)
+      storeProgress(romHash(name))
+    }
+    localStorage.setItem('pecten.playTime', JSON.stringify({ Alpha: 60_000, Beta: 120_000 }))
+  })
+
+  it('is kept by default', async () => {
+    await open()
+    await askToDelete('Alpha')
+    expect(erase().checked).toBe(false)
+    expect(document.querySelector('[role="dialog"]')!.textContent).toContain('cannot be undone')
+    click('Delete')
+    await eventually(() => expect(shown()).toEqual(['Beta']))
+    expect([backups.size, states.size]).toEqual([2, 8])
+    expect(playTimes()).toEqual({ Alpha: 60_000, Beta: 120_000 })
+  })
+
+  it('is erased on request, and only that of the chosen game', async () => {
+    await open()
+    await askToDelete('Alpha')
+    act(() => erase().click())
+    expect([records.size, backups.size, states.size]).toEqual([2, 2, 8])
+    click('Delete')
+    await eventually(() => expect(shown()).toEqual(['Beta']))
+    expect([...backups.keys()]).toEqual([romHash('Beta')])
+    expect([...states.keys()]).toEqual([0, 1, 2, 3].map((slot) => `${romHash('Beta')}:${slot}`))
+    expect(playTimes()).toEqual({ Beta: 120_000 })
+  })
+
+  it('keeps the play time that another game of the same name shares', async () => {
+    records.set('f'.repeat(64), { ...(records.get(romHash('Alpha')) as SavedGame), id: 'f'.repeat(64) })
+    await open()
+    await askToDelete('Alpha')
+    act(() => erase().click())
+    click('Delete')
+    await eventually(() => expect(shown()).toHaveLength(2))
+    expect(backups.size).toBe(1)
+    expect(playTimes()).toEqual({ Alpha: 60_000, Beta: 120_000 })
+  })
+
+  it.each(['Keep it', 'Cancel', 'Escape'])('survives %s, which returns to the menu button and forgets the option', async (way) => {
+    await open()
+    await askToDelete('Alpha')
+    act(() => erase().click())
+    if (way === 'Escape') act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    else click(way)
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(document.activeElement).toBe(control('Options for Alpha'))
+    expect([records.size, backups.size, states.size]).toEqual([2, 2, 8])
+    await askToDelete('Alpha')
+    expect(erase().checked).toBe(false)
+  })
+
+  it('leaves the game in the library when it cannot be erased, to try again', async () => {
+    const working = indexedDB
+    const refusing = fakeIndexedDB({ 'gba-wasm-saves/backups': backups, 'gba-wasm-saves/states': states }, { writes: new Error('storage is broken') })
+    vi.stubGlobal('indexedDB', { open: (name: string) => (name === 'gba-wasm-saves' ? refusing : working).open(name) })
+    await open()
+    await askToDelete('Alpha')
+    act(() => erase().click())
+    click('Delete')
+    await eventually(() => expect(onError).toHaveBeenCalledExactlyOnceWith('Could not delete the game: storage is broken'))
+    expect(shown()).toEqual(['Alpha', 'Beta'])
+    expect([records.size, backups.size, states.size]).toEqual([2, 2, 8])
+    expect(playTimes()).toEqual({ Alpha: 60_000, Beta: 120_000 })
+
+    vi.stubGlobal('indexedDB', working)
+    await askToDelete('Alpha')
+    act(() => erase().click())
+    click('Delete')
+    await eventually(() => expect(shown()).toEqual(['Beta']))
+    expect(backups.size).toBe(1)
+  })
+
+  it('is found by the contents of the ROM when its entry could not be merged', async () => {
+    const rom = new Uint8Array([1, 2, 3])
+    const hash = await hashRom(rom)
+    records.set('old', { id: 'old', name: 'Old', playedAt: 0, screenshot: '', rom: rom.buffer })
+    storeProgress(hash)
+    faults.writes = new Error('busy')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await open()
+    await eventually(() => expect(warn).toHaveBeenCalled())
+    warn.mockRestore()
+    faults.writes = undefined
+    await askToDelete('Old')
+    act(() => erase().click())
+    click('Delete')
+    await eventually(() => expect(shown()).toHaveLength(2))
+    expect([...backups.keys()]).toEqual([romHash('Alpha'), romHash('Beta')])
+    expect(states.size).toBe(8)
   })
 })
 

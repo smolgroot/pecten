@@ -1,5 +1,5 @@
-import { hashRom } from './backupStorage'
-import { movePlayTimes } from './playStats'
+import { eraseSaves, hashRom } from './backupStorage'
+import { movePlayTimes, removePlayTime } from './playStats'
 import { withoutTag, withTag } from './tags'
 
 /** One ROM in the library. */
@@ -48,7 +48,7 @@ export async function getSavedGames(): Promise<SavedGame[]> {
   })
 }
 
-const isRomHash = (id: string) => /^[0-9a-f]{64}$/.test(id)
+export const isRomHash = (id: string) => /^[0-9a-f]{64}$/.test(id)
 
 /** Runs one transaction that changes the library; `change` starts its requests. Resolves once it is stored. */
 async function changeLibrary(change: (store: IDBObjectStore) => void) {
@@ -193,6 +193,16 @@ async function replaceSavedGames(expected: SavedGame[], games: SavedGame[]) {
     }
   })
   return replaced
+}
+
+/** Erases the stored save, save states, and automatic snapshot of a game, and its play time unless another entry has its name. */
+export async function eraseGameProgress(id: string, name: string, romHash: string) {
+  // Read first, so that nothing is erased when the browser cannot read the library.
+  const games = await getSavedGames()
+  // The page may show a name that has changed since.
+  const currentName = games.find((game) => game.id === id)?.name ?? name
+  await eraseSaves(romHash)
+  if (!games.some((game) => game.id !== id && game.name === currentName)) removePlayTime(currentName)
 }
 
 export async function deleteSavedGame(id: string) {

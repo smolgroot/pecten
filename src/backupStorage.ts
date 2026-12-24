@@ -46,6 +46,20 @@ function openDatabase() {
   })
 }
 
+// The writes in progress for each ROM, so that erasing its saves can wait for them.
+const writes = new Map<string, Set<Promise<unknown>>>()
+
+function trackWrite<T>(romHash: string, write: Promise<T>): Promise<T> {
+  const running = writes.get(romHash) ?? new Set()
+  writes.set(romHash, running)
+  const tracked = write.finally(() => {
+    running.delete(tracked)
+    if (running.size === 0 && writes.get(romHash) === running) writes.delete(romHash)
+  })
+  running.add(tracked)
+  return tracked
+}
+
 function isStoredBackup(value: unknown): value is StoredBackup {
   if (typeof value !== 'object' || value === null) return false
   const record = value as Partial<StoredBackup>
@@ -91,9 +105,13 @@ export async function loadBackup(romHash: string, backupType: string) {
 /**
  * Stores the save memory, the clock offset, or both. What is left out keeps its stored value, so
  * importing a save keeps the clock setting. A rejected save is only replaced by new save data, and
- * only with `replaceRejected`, which the player must have agreed to.
+ * only with `replaceRejected`, which the player must have agreed to. `savedAt` is when the game saved.
  */
-export async function storeBackup(romHash: string, backupType: string, changes: { data?: Uint8Array; clockOffset?: number }, { replaceRejected = false } = {}) {
+export function storeBackup(romHash: string, backupType: string, changes: { data?: Uint8Array; clockOffset?: number }, options?: { replaceRejected?: boolean; savedAt?: number }) {
+  return trackWrite(romHash, writeBackup(romHash, backupType, changes, options))
+}
+
+async function writeBackup(romHash: string, backupType: string, changes: { data?: Uint8Array; clockOffset?: number }, { replaceRejected = false, savedAt = Date.now() } = {}) {
   const data = changes.data?.slice().buffer as ArrayBuffer | undefined
   const database = await openDatabase()
   return new Promise<void>((resolve, reject) => {
@@ -113,7 +131,7 @@ export async function storeBackup(romHash: string, backupType: string, changes: 
         romHash,
         backupType,
         data: data ?? stored?.data ?? new ArrayBuffer(0),
-        savedAt: data || !stored ? Date.now() : stored.savedAt,
+        savedAt: data || !stored ? savedAt : stored.savedAt,
         ...(clockOffset ? { clockOffset } : {}),
       }
       store.put(record)
@@ -168,7 +186,11 @@ export async function loadStates(romHash: string): Promise<Map<number, StoredSta
   return new Map(records.filter(isStoredState).map((record) => [record.slot, record]))
 }
 
-export async function storeState(romHash: string, slot: number, data: Uint8Array, screenshot: string) {
+export function storeState(romHash: string, slot: number, data: Uint8Array, screenshot: string) {
+  return trackWrite(romHash, writeState(romHash, slot, data, screenshot))
+}
+
+async function writeState(romHash: string, slot: number, data: Uint8Array, screenshot: string) {
   const record: StoredState = {
     version: RECORD_VERSION,
     id: `${romHash}:${slot}`,
@@ -200,11 +222,29 @@ export async function loadSuspendState(romHash: string): Promise<StoredState | n
   return isStoredState(record) && record.slot === SUSPEND_SLOT ? record : null
 }
 
-export async function deleteSuspendState(romHash: string) {
+export function deleteSuspendState(romHash: string) {
+  return trackWrite(romHash, deleteRecords([STATE_STORE_NAME], (transaction) => {
+    transaction.objectStore(STATE_STORE_NAME).delete(`${romHash}:${SUSPEND_SLOT}`)
+  }))
+}
+
+/**
+ * Erases the stored save, every save state, and the automatic snapshot of a ROM: all of them, or none
+ * when it fails. Writes in progress finish first, so that they cannot bring anything back.
+ */
+export async function eraseSaves(romHash: string) {
+  for (let running = writes.get(romHash); running; running = writes.get(romHash)) await Promise.allSettled(running)
+  await deleteRecords([STORE_NAME, STATE_STORE_NAME], (transaction) => {
+    transaction.objectStore(STORE_NAME).delete(romHash)
+    for (const slot of [SUSPEND_SLOT, ...STATE_SLOTS]) transaction.objectStore(STATE_STORE_NAME).delete(`${romHash}:${slot}`)
+  })
+}
+
+async function deleteRecords(stores: string[], remove: (transaction: IDBTransaction) => void) {
   const database = await openDatabase()
   await new Promise<void>((resolve, reject) => {
-    const transaction = database.transaction(STATE_STORE_NAME, 'readwrite')
-    transaction.objectStore(STATE_STORE_NAME).delete(`${romHash}:${SUSPEND_SLOT}`)
+    const transaction = database.transaction(stores, 'readwrite')
+    remove(transaction)
     transaction.oncomplete = () => resolve()
     transaction.onerror = () => reject(transaction.error)
     transaction.onabort = () => reject(transaction.error ?? new Error('Deleting was aborted by the browser.'))

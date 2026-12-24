@@ -1,7 +1,8 @@
-import { useState } from 'react'
-import { HardDrive, LayoutGrid, List, Search, Star, Trash2, X } from 'lucide-react'
+import { useCallback, useState } from 'react'
+import { HardDrive, LayoutGrid, List, Search, Star } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { AddRomsButton, AddRomsReport } from './AddRomsControls'
+import { DeleteGamesDialog } from './DeleteGamesDialog'
 import { describeError } from './describeError'
 import { GameCard } from './GameCard'
 import { arrangeLibrary, type LibraryFilter, type LibrarySort } from './libraryView'
@@ -59,8 +60,9 @@ export function LibraryPage({ library, onPlay, onError }: { library: Library; on
   const toggleFavorite = (game: SavedGame) => {
     library.setFavorite(game.id, !game.favorite).catch((error: unknown) => onError(`Could not update favorites: ${describeError(error).message}`))
   }
-  const remove = (id: string) => {
-    library.remove(id).catch((error: unknown) => onError(`Could not delete the game: ${describeError(error).message}`))
+  const cancelRemoval = useCallback(() => setPendingRemoval(null), [])
+  const remove = (game: SavedGame, options: { eraseProgress: boolean }) => {
+    library.remove(game, options).catch((error: unknown) => onError(`Could not delete the game: ${describeError(error).message}`))
   }
   const addFiles = (files: File[]) => {
     library.addFiles(files).catch((error: unknown) => onError(`Could not show the games that were added: ${describeError(error).message}`))
@@ -104,16 +106,7 @@ export function LibraryPage({ library, onPlay, onError }: { library: Library; on
         ))}</div>
       )}
       {editedGame && <EditTagsDialog game={editedGame} library={library} onClose={() => setEditedId(null)} />}
-      {pendingRemoval && <div className="settings-backdrop" role="presentation" onMouseDown={() => setPendingRemoval(null)}>
-        <section className="settings-modal leave-modal" role="dialog" aria-modal="true" aria-labelledby="delete-title" onMouseDown={(event) => event.stopPropagation()}>
-          <div className="settings-modal-heading"><div><p className="eyebrow">MY LIBRARY</p><h2 id="delete-title">Delete game?</h2></div><button className="modal-close" onClick={() => setPendingRemoval(null)} aria-label="Cancel"><X size={18} /></button></div>
-          <p>{pendingRemoval.name} will be deleted from your library. Its saves and play time are kept and come back if you load the same ROM again.</p>
-          <div className="leave-actions">
-            <button type="button" className="secondary-button" onClick={() => setPendingRemoval(null)} autoFocus>Keep it</button>
-            <button type="button" className="primary-button danger-button" onClick={() => { const { id } = pendingRemoval; setPendingRemoval(null); remove(id) }}><Trash2 size={17} /> Delete</button>
-          </div>
-        </section>
-      </div>}
+      {pendingRemoval && <DeleteGamesDialog games={[pendingRemoval]} onCancel={cancelRemoval} onDelete={(options) => { setPendingRemoval(null); remove(pendingRemoval, options) }} />}
     </section>
   )
 }
