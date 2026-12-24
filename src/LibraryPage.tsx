@@ -6,6 +6,8 @@ import { GameCard } from './GameCard'
 import { arrangeLibrary, type LibraryFilter, type LibrarySort } from './libraryView'
 import { getAllPlayTimes } from './playStats'
 import type { SavedGame } from './savedGames'
+import { EditTagsDialog } from './TagEditor'
+import { findTag, tagsInUse } from './tags'
 import type { Library } from './useLibrary'
 
 const LIBRARY_SORT_OPTIONS: { sort: LibrarySort; label: string }[] = [
@@ -31,13 +33,20 @@ export function LibraryPage({ library, onPlay, onError }: { library: Library; on
   const { games } = library
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<LibraryFilter>('all')
+  const [tagFilter, setTagFilter] = useState<string[]>([])
   const [sort, setSort] = useState<LibrarySort>('recent')
   const [layout, setLayout] = useState(readLayout)
   const [pendingRemoval, setPendingRemoval] = useState<SavedGame | null>(null)
+  const [editedId, setEditedId] = useState<string | null>(null)
+  const editedGame = editedId === null ? undefined : library.find(editedId)
   // Read on every render: merging duplicates moves play time while the page is open.
   const playTimes = getAllPlayTimes()
   const favoriteCount = games.filter((game) => game.favorite).length
-  const visible = arrangeLibrary(games, { query, filter, sort }, playTimes)
+  const usedTags = tagsInUse(games)
+  // A tag that no game has any more cannot be switched off, so it stops filtering.
+  if (tagFilter.some((tag) => findTag(usedTags, tag) === undefined)) setTagFilter(tagFilter.filter((tag) => findTag(usedTags, tag) !== undefined))
+  const visible = arrangeLibrary(games, { query, filter, tags: tagFilter, sort }, playTimes)
+  const toggleTagFilter = (tag: string) => setTagFilter((tags) => tags.includes(tag) ? tags.filter((other) => other !== tag) : [...tags, tag])
   const chooseLayout = (next: LibraryLayout) => {
     setLayout(next)
     try {
@@ -52,7 +61,8 @@ export function LibraryPage({ library, onPlay, onError }: { library: Library; on
   const remove = (id: string) => {
     library.remove(id).catch((error: unknown) => onError(`Could not delete the game: ${describeError(error).message}`))
   }
-  const filtering = query.trim() !== '' || filter !== 'all'
+  const noFavorites = filter === 'favorites' && !query.trim() && tagFilter.length === 0
+  const filtering = query.trim() !== '' || filter !== 'all' || tagFilter.length > 0
 
   return (
     <section className="saved-page">
@@ -68,22 +78,26 @@ export function LibraryPage({ library, onPlay, onError }: { library: Library; on
           <button type="button" className={layout === 'grid' ? 'speed-option active' : 'speed-option'} aria-pressed={layout === 'grid'} onClick={() => chooseLayout('grid')} aria-label="Grid" title="Grid"><LayoutGrid size={16} /></button>
           <button type="button" className={layout === 'list' ? 'speed-option active' : 'speed-option'} aria-pressed={layout === 'list'} onClick={() => chooseLayout('list')} aria-label="List" title="List"><List size={16} /></button>
         </div>
+        {usedTags.length > 0 && <div className="library-tags" role="group" aria-label="Filter by tag">{usedTags.map((tag) => (
+          <button key={tag} type="button" className={tagFilter.includes(tag) ? 'tag-option active' : 'tag-option'} aria-pressed={tagFilter.includes(tag)} onClick={() => toggleTagFilter(tag)}>{tag}</button>
+        ))}</div>}
       </div>}
       {games.length === 0 ? (
         <div className="empty-saved"><div className="empty-emulator-icon"><HardDrive size={27} /></div><h2>No games yet</h2>
           <p>Load a ROM and it will appear here with its cover and play time.</p><Link className="primary-button" to="/"><ArrowDownToLine size={18} /> Go to home</Link>
         </div>
       ) : visible.length === 0 ? (
-        <div className="empty-saved"><div className="empty-emulator-icon">{filter === 'favorites' && !query.trim() ? <Star size={27} /> : <Search size={27} />}</div>
-          <h2>{filter === 'favorites' && !query.trim() ? 'No favorites yet' : 'No games match'}</h2>
-          <p>{filter === 'favorites' && !query.trim() ? 'Tap the star on a game to pin it to the top of your library.' : 'Try another search, or show all games.'}</p>
-          {filtering && <button className="secondary-button" onClick={() => { setQuery(''); setFilter('all') }}>Show all games</button>}
+        <div className="empty-saved"><div className="empty-emulator-icon">{noFavorites ? <Star size={27} /> : <Search size={27} />}</div>
+          <h2>{noFavorites ? 'No favorites yet' : 'No games match'}</h2>
+          <p>{noFavorites ? 'Tap the star on a game to pin it to the top of your library.' : 'Try another search, or show all games.'}</p>
+          {filtering && <button className="secondary-button" onClick={() => { setQuery(''); setFilter('all'); setTagFilter([]) }}>Show all games</button>}
         </div>
       ) : (
         <div className={layout === 'grid' ? 'game-grid' : 'game-list'}>{visible.map((game) => (
-          <GameCard key={game.id} game={game} showLastPlayed={layout === 'list'} playTime={playTimes[game.name] ?? 0} onPlay={() => onPlay(game)} onToggleFavorite={() => toggleFavorite(game)} onDelete={() => setPendingRemoval(game)} />
+          <GameCard key={game.id} game={game} showLastPlayed={layout === 'list'} playTime={playTimes[game.name] ?? 0} onPlay={() => onPlay(game)} onToggleFavorite={() => toggleFavorite(game)} onEditTags={() => setEditedId(game.id)} onDelete={() => setPendingRemoval(game)} />
         ))}</div>
       )}
+      {editedGame && <EditTagsDialog game={editedGame} library={library} onClose={() => setEditedId(null)} />}
       {pendingRemoval && <div className="settings-backdrop" role="presentation" onMouseDown={() => setPendingRemoval(null)}>
         <section className="settings-modal leave-modal" role="dialog" aria-modal="true" aria-labelledby="delete-title" onMouseDown={(event) => event.stopPropagation()}>
           <div className="settings-modal-heading"><div><p className="eyebrow">MY LIBRARY</p><h2 id="delete-title">Delete game?</h2></div><button className="modal-close" onClick={() => setPendingRemoval(null)} aria-label="Cancel"><X size={18} /></button></div>

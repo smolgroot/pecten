@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { deleteSavedGame, getSavedGames, markSavedGamePlayed, mergeSavedGames, saveGame, setSavedGameFavorite, updateSavedGameScreenshot, type SavedGame } from './savedGames'
+import { addSavedGameTag, deleteSavedGame, getSavedGames, markSavedGamePlayed, mergeSavedGames, removeSavedGameTag, saveGame, setSavedGameFavorite, updateSavedGameScreenshot, type SavedGame } from './savedGames'
 
 /** The ROMs kept on this device, newest first, and every way to change them. Changes reject when the browser refuses them. */
 export type Library = {
   games: SavedGame[]
+  /** The entry with an id, which may be the one it had before duplicates were merged. */
+  find: (id: string) => SavedGame | undefined
   /** Adds a ROM that is being started, or updates its entry when the library already has it. */
   add: (game: { name: string; rom: Uint8Array; screenshot: string }) => Promise<void>
   /** Records that a game of the library was started. */
   markPlayed: (game: SavedGame) => Promise<void>
   remove: (id: string) => Promise<void>
   setFavorite: (id: string, favorite: boolean) => Promise<void>
+  addTag: (id: string, tag: string) => Promise<void>
+  removeTag: (id: string, tag: string) => Promise<void>
   /** Shows a gameplay frame as the picture of a ROM. */
   updateScreenshot: (romHash: string, screenshot: string) => Promise<void>
 }
@@ -37,6 +41,8 @@ export function useLibrary(): Library {
     return () => { mounted = false }
   }, [])
 
+  const find = useCallback((id: string) => games.find((game) => game.id === currentId(id)), [games])
+
   const add = useCallback(async (game: { name: string; rom: Uint8Array; screenshot: string }) => {
     await saveGame(game)
     await refresh()
@@ -57,6 +63,16 @@ export function useLibrary(): Library {
     await refresh()
   }, [refresh])
 
+  const addTag = useCallback(async (id: string, tag: string) => {
+    await addSavedGameTag(currentId(id), tag)
+    await refresh()
+  }, [refresh])
+
+  const removeTag = useCallback(async (id: string, tag: string) => {
+    await removeSavedGameTag(currentId(id), tag)
+    await refresh()
+  }, [refresh])
+
   const updateScreenshot = useCallback(async (romHash: string, screenshot: string) => {
     // Until then, the entry may not be stored under the hash of its ROM.
     await merging.current
@@ -64,5 +80,5 @@ export function useLibrary(): Library {
     await refresh()
   }, [refresh])
 
-  return useMemo(() => ({ games, add, markPlayed, remove, setFavorite, updateScreenshot }), [games, add, markPlayed, remove, setFavorite, updateScreenshot])
+  return useMemo(() => ({ games, find, add, markPlayed, remove, setFavorite, addTag, removeTag, updateScreenshot }), [games, find, add, markPlayed, remove, setFavorite, addTag, removeTag, updateScreenshot])
 }

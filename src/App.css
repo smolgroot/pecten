@@ -74,7 +74,7 @@ main { width: 100%; flex: 1; }
 /* My Library: the same cards as tiles in the grid and as rows in the list. */
 .game-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(178px, 1fr)); gap: 30px 20px; padding-top: 24px; }
 .game-card { position: relative; min-width: 0; display: grid; align-items: center; }
-.game-grid .game-card { grid-template: "cover cover" auto "title menu" auto "time time" auto / minmax(0, 1fr) auto; align-content: start; gap: 6px 4px; }
+.game-grid .game-card { grid-template: "cover cover" auto "title menu" auto "time time" auto "tags tags" auto / minmax(0, 1fr) auto; align-content: start; gap: 6px 4px; }
 .game-list .game-card { grid-template: "cover title time favorite menu" auto "cover played time favorite menu" auto / 72px minmax(0, 1fr) 140px auto auto; align-content: center; gap: 4px 14px; padding: 10px 0; border-bottom: 1px solid #393c34; }
 .game-cover { position: relative; grid-area: cover; width: 100%; aspect-ratio: 1; display: grid; place-items: center; overflow: hidden; border: 1px solid #393c34; padding: 0; background: #1d201b; cursor: pointer; }
 .game-cover img { display: block; width: 100%; height: 100%; object-fit: contain; }
@@ -91,6 +91,11 @@ main { width: 100%; flex: 1; }
 .game-card p { margin: 0; color: #8d9386; font: 11px var(--mono); }
 .game-play-time { grid-area: time; display: flex; align-items: center; gap: 6px; }
 .game-card .game-last-played { grid-area: played; align-self: start; font: 12px 'Manrope', sans-serif; }
+.game-tags { display: flex; flex-wrap: wrap; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.game-grid .game-tags { grid-area: tags; }
+/* Below the other lines of the row, which a game without tags does not make room for. */
+.game-list .game-tags { grid-column: 2 / -1; }
+.game-tags li { max-width: 100%; padding: 2px 6px; border: 1px solid #4a4e43; color: #b9beb1; overflow-wrap: anywhere; font: 10px/1.5 var(--mono); }
 .game-action { grid-area: menu; width: 36px; height: 36px; display: grid; place-items: center; border: 1px solid transparent; background: transparent; color: #aeb2a7; cursor: pointer; }
 .game-action:hover, .game-action[aria-expanded="true"] { border-color: var(--violet); color: var(--violet-light); }
 .game-action.favorite-button { grid-area: favorite; }
@@ -111,6 +116,21 @@ main { width: 100%; flex: 1; }
 .library-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: #e2e3dc; font: 12px var(--mono); }
 .library-sort { display: flex; align-items: center; gap: 9px; color: #747a6d; font: 9px var(--mono); }
 .library-sort select { min-height: 38px; padding: 0 10px; border: 1px solid #4a4e43; background: #20221d; color: #e2e3dc; font: 11px var(--mono); }
+.library-tags, .tag-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.library-tags { flex-basis: 100%; }
+.tag-option { max-width: 100%; min-height: 32px; padding: 4px 11px; border: 1px solid #4a4e43; background: transparent; color: #b9beb1; overflow-wrap: anywhere; cursor: pointer; font: 11px/1.4 var(--mono); }
+.tag-option:hover { border-color: var(--violet); color: var(--violet-light); }
+.tag-option.active { border-color: var(--violet); background: #bb8df21f; color: var(--violet-light); }
+.tag-option:focus-visible { outline: 2px solid var(--violet-light); outline-offset: 2px; }
+@media (pointer: coarse) {
+  .tag-option { min-height: 44px; }
+}
+.tag-options:focus, .settings-modal:focus { outline: 0; }
+.tag-editor { margin-bottom: 16px; }
+.tag-editor .save-import-error { margin: 12px 0 0; color: #f08a7e; font: 11px/1.6 var(--mono); }
+.tag-form { display: flex; gap: 8px; margin-top: 14px; }
+.tag-form input { flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; border: 1px solid #4a4e43; background: transparent; color: #e2e3dc; font: 12px var(--mono); }
+.tag-form input:focus-visible { border-color: var(--violet); outline: 0; }
 .danger-button { background: #8a3f2c; color: #fff; }
 .danger-button:hover { background: #a84b35; }
 .play-time { display: flex; align-items: center; gap: 8px; margin: 0 0 19px; padding: 11px 12px; border: 1px solid #393d34; color: #969b8f; font: 9px var(--mono); }

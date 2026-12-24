@@ -30,13 +30,13 @@ Scroll the covers by dragging, swiping, using the horizontal scroll wheel or tra
 
 **My Library** in the header opens your games: every ROM you have loaded, shown as a grid of covers. Click a cover to play the game.
 
-Each ROM has one entry, recognized by its contents. Loading it again, even from a file with another name, updates the entry and its name and keeps its favorite and play time. Duplicates from earlier versions of Pecten are merged when you next open it, under the name you played last.
+Each ROM has one entry, recognized by its contents. Loading it again, even from a file with another name, updates the entry and its name and keeps its favorite, tags, and play time. Duplicates from earlier versions of Pecten are merged when you next open it, under the name you played last.
 
 ![My Library as a grid of covers](./images/library-desktop.webp)
 
 - The **star** on a cover makes the game a favorite. Favorites stay at the top, and the **Favorites** tab shows only them.
 - **Search** by name, and **sort** by recently played, name, or most played.
-- The **⋯** button under a cover opens the menu of the game. **Delete** removes the game after you confirm.
+- The **⋯** button under a cover opens the menu of the game. **Edit tags** changes its tags, and **Delete** removes the game after you confirm.
 - Each game shows the **time played**. The same figure appears in the game's **Details** (the side card on the play screen). It counts only while the game runs: not while paused, in a background tab, or after an error.
 - The two buttons at the end of the toolbar switch between the **grid** and a compact **list**, which also shows when you last started each game. Your choice is remembered on this device.
 
@@ -53,6 +53,18 @@ The picture is updated each time the game saves or you save a state, so it shows
 ::: warning
 Deleting a game from the library deletes the ROM copy, not its saves or its play time. If you load the same ROM again, its save and save states come back, because they are tied to the ROM contents (see [Saved Games](./saves.md)).
 :::
+
+### Tags
+
+Tags group your games by genre, or in your own way, such as "To finish". A game can have several, shown with it in both layouts.
+
+- Choose **⋯**, then **Edit tags**. Click a tag to add it, and again to remove it. To make your own, type it and click **Add**.
+- "rpg" and "RPG" are the same tag. A tag of your own disappears from the choices when no game uses it any more.
+- The tags in use appear below the search field. Click one to show only games that have it. With several, only games that have all of them are shown.
+
+![Editing the tags of a game](./images/library-tags.webp)
+
+Tags work together with search, sort, and **Favorites**. If no game matches, **Show all games** clears the search and every filter.
 
 ## Install as an app
 

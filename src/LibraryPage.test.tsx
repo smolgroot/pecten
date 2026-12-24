@@ -207,3 +207,117 @@ describe('deleting from the menu', () => {
     expect(shown()).toEqual(['Alpha', 'Beta'])
   })
 })
+
+describe('tags', () => {
+  const dialog = () => document.querySelector('[role="dialog"]')
+  const card = (name: string) => [...container.querySelectorAll('article')].find((article) => article.querySelector('h2')!.textContent === name)!
+  const tagsOf = (name: string) => [...card(name).querySelectorAll('[aria-label="Tags"] li')].map((tag) => tag.textContent)
+  const storedTags = (name: string) => (records.get(romHash(name)) as SavedGame).tags
+  const group = (name: string) => document.querySelector(`[role="group"][aria-label="${name}"]`)
+  const options = (name: string) => [...group(name)?.querySelectorAll('button') ?? []].map((button) => button.textContent)
+  const option = (name: string, tag: string) => [...group(name)!.querySelectorAll('button')].find((button) => button.textContent === tag)!
+  const toggle = (tag: string) => act(() => option('Tags', tag).click())
+  const filterBy = (tag: string) => act(() => option('Filter by tag', tag).click())
+  const newTag = () => document.querySelector<HTMLInputElement>('input[aria-label="New tag"]')!
+  const typeTag = (tag: string) => {
+    change(newTag(), tag)
+    act(() => newTag().form!.requestSubmit())
+  }
+  async function editTags(name: string) {
+    control(`Options for ${name}`).focus()
+    click(`Options for ${name}`)
+    click('Edit tags')
+    await eventually(() => expect(dialog()).not.toBeNull())
+  }
+  const SUGGESTED = ['Platformer', 'Shooter', 'RPG', 'Action', 'Adventure', 'Puzzle', 'Racing', 'Sports', 'Fighting', 'Strategy']
+
+  it('adds and removes suggested and custom tags, and shows them in both layouts', async () => {
+    store('Alpha')
+    await open()
+    expect(tagsOf('Alpha')).toEqual([])
+    expect(group('Filter by tag')).toBeNull()
+    await editTags('Alpha')
+    expect(options('Tags')).toEqual(SUGGESTED)
+    toggle('RPG')
+    await eventually(() => expect(option('Tags', 'RPG').getAttribute('aria-pressed')).toBe('true'))
+    typeTag('  To finish ')
+    await eventually(() => expect(options('Tags')).toEqual([...SUGGESTED, 'To finish']))
+    expect(newTag().value).toBe('')
+    expect(tagsOf('Alpha')).toEqual(['RPG', 'To finish'])
+    click('List')
+    expect(tagsOf('Alpha')).toEqual(['RPG', 'To finish'])
+    expect(options('Filter by tag')).toEqual(['RPG', 'To finish'])
+
+    toggle('RPG')
+    await eventually(() => expect(tagsOf('Alpha')).toEqual(['To finish']))
+    expect(storedTags('Alpha')).toEqual(['To finish'])
+    // No game uses the custom tag any more.
+    toggle('To finish')
+    await eventually(() => expect(options('Tags')).toEqual(SUGGESTED))
+    expect(group('Filter by tag')).toBeNull()
+    expect(dialog()!.contains(document.activeElement)).toBe(true)
+
+    click('Done')
+    expect(dialog()).toBeNull()
+    expect(document.activeElement).toBe(control('Options for Alpha'))
+  })
+
+  it('treats tags that differ in case or surrounding spaces as one, and refuses empty ones', async () => {
+    store('Alpha', { tags: ['To finish'] })
+    store('Beta')
+    await open()
+    await editTags('Beta')
+    typeTag('   ')
+    typeTag(' rpg')
+    await eventually(() => expect(tagsOf('Beta')).toEqual(['RPG']))
+    typeTag('TO FINISH ')
+    await eventually(() => expect(tagsOf('Beta')).toEqual(['RPG', 'To finish']))
+    typeTag('to finish')
+    await eventually(() => expect(newTag().value).toBe(''))
+    expect(storedTags('Beta')).toEqual(['RPG', 'To finish'])
+  })
+
+  it('reports a change that the browser refuses, and keeps what was typed', async () => {
+    store('Alpha')
+    await open()
+    await editTags('Alpha')
+    faults.writes = new Error('disk full')
+    typeTag('To finish')
+    await eventually(() => expect(dialog()!.querySelector('[role="alert"]')!.textContent).toBe('Could not update the tags: disk full'))
+    expect(newTag().value).toBe('To finish')
+    expect(tagsOf('Alpha')).toEqual([])
+  })
+
+  it('filters by several tags together with search and favorites, and clears them in one click', async () => {
+    store('Alpha', { tags: ['RPG', 'Action'], favorite: true })
+    store('Beta', { tags: ['RPG'] })
+    store('Gamma')
+    await open()
+    filterBy('RPG')
+    expect(shown()).toEqual(['Alpha', 'Beta'])
+    filterBy('Action')
+    expect(shown()).toEqual(['Alpha'])
+    filterBy('Action')
+    click('Favorites 1')
+    expect(shown()).toEqual(['Alpha'])
+    change(container.querySelector('input')!, 'beta')
+    expect(shown()).toEqual([])
+    click('Show all games')
+    expect(shown()).toHaveLength(3)
+    expect(option('Filter by tag', 'RPG').getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('stops filtering by a tag that is no longer in use', async () => {
+    store('Alpha', { tags: ['To finish'] })
+    store('Beta')
+    await open()
+    filterBy('To finish')
+    expect(shown()).toEqual(['Alpha'])
+    await editTags('Alpha')
+    toggle('To finish')
+    await eventually(() => expect(shown()).toHaveLength(2))
+    typeTag('To finish')
+    await eventually(() => expect(tagsOf('Alpha')).toEqual(['To finish']))
+    expect(shown()).toHaveLength(2)
+  })
+})

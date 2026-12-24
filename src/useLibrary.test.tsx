@@ -38,7 +38,7 @@ async function visit() {
 }
 
 /** An entry as versions before one entry per ROM stored it. */
-function storeOld(id: string, name: string, rom: Uint8Array, playedAt: number, more: { screenshot?: string; favorite?: boolean } = {}) {
+function storeOld(id: string, name: string, rom: Uint8Array, playedAt: number, more: { screenshot?: string; favorite?: boolean; tags?: string[] } = {}) {
   games.set(id, { id, name, playedAt, screenshot: '', rom: rom.slice().buffer, ...more })
 }
 const storePlayTimes = (times: Record<string, number>) => localStorage.setItem('pecten.playTime', JSON.stringify(times))
@@ -76,6 +76,14 @@ describe('loading a ROM', () => {
     expect(names()).toEqual(['Golden Sun (Europe)'])
     expect(entry('Golden Sun (Europe)')).toMatchObject({ favorite: true, screenshot: 'first.png' })
     expect(games.size).toBe(1)
+  })
+
+  it('keeps the tags of a ROM that is loaded again', async () => {
+    await visit()
+    await add('Golden Sun', romA)
+    await act(() => library.addTag(entry('Golden Sun')!.id, 'RPG'))
+    await add('Golden Sun (Europe)', romA)
+    expect(entry('Golden Sun (Europe)')!.tags).toEqual(['RPG'])
   })
 
   it('keeps another ROM with the same name as its own entry', async () => {
@@ -143,6 +151,15 @@ describe('merging duplicates of earlier versions', () => {
     expect(games.size).toBe(2)
   })
 
+  it('keeps the tags of every copy, each once', async () => {
+    storeOld('1', 'Oldest', romA, 1000, { tags: ['RPG', 'To Finish'] })
+    storeOld('2', 'Middle', romA, 2000)
+    storeOld('3', 'Newest', romA, 3000, { tags: ['Action', 'to finish '] })
+    await visit()
+    expect(names()).toEqual(['Newest'])
+    expect(entry('Newest')!.tags).toEqual(['Action', 'to finish', 'RPG'])
+  })
+
   it('updates a merged entry when its ROM is loaded again', async () => {
     storeOld('1', 'Game', romA, 1000, { favorite: true })
     await visit()
@@ -208,6 +225,7 @@ describe('merging duplicates of earlier versions', () => {
       })
       await visit()
     }
+    const choose = (item: string) => act(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((element) => element.textContent === item)!.click())
     const finish = async () => {
       release()
       await settle()
@@ -247,12 +265,24 @@ describe('merging duplicates of earlier versions', () => {
       storeOld('1', 'Game', romA, 1000)
       await visitHeld()
       act(() => container.querySelector<HTMLButtonElement>('[aria-label="Options for Game"]')!.click())
-      act(() => document.querySelector<HTMLElement>('[role="menuitem"]')!.click())
+      choose('Delete')
       await settle()
       await finish()
       await act(async () => document.querySelector<HTMLButtonElement>('.danger-button')!.click())
       await settle()
       expect(names()).toEqual([])
+    })
+
+    it('still tags a game whose tags were being edited', async () => {
+      storeOld('1', 'Game', romA, 1000)
+      await visitHeld()
+      act(() => container.querySelector<HTMLButtonElement>('[aria-label="Options for Game"]')!.click())
+      choose('Edit tags')
+      await settle()
+      await finish()
+      await act(async () => [...document.querySelectorAll('button')].find((button) => button.textContent === 'RPG')!.click())
+      await settle()
+      expect(entry('Game')!.tags).toEqual(['RPG'])
     })
 
     it('keeps a new picture', async () => {
