@@ -124,8 +124,14 @@ impl ThumbCpu {
 
     /// Reads the aligned word that holds `address`, without rotating it.
     pub(super) fn read_word(&mut self, memory: &MemoryMap, address: u32, kind: AccessKind) -> u32 {
+        self.pop_word(memory, address & !3, kind)
+    }
+
+    /// Reads a word for `POP`, which does not align SP: save memory returns the byte that SP
+    /// addresses. The access is priced at its aligned address, as every other.
+    pub(super) fn pop_word(&mut self, memory: &MemoryMap, address: u32, kind: AccessKind) -> u32 {
         self.charge_data(memory, address & !3, AccessWidth::Word, kind);
-        memory.read_u32(address & !3)
+        memory.read_u32(address)
     }
 
     pub(super) fn write_byte(&mut self, memory: &mut MemoryMap, address: u32, value: u32) {
@@ -156,8 +162,19 @@ impl ThumbCpu {
         value: u32,
         kind: AccessKind,
     ) {
+        self.push_word(memory, address & !3, value, kind);
+    }
+
+    /// Writes a word for `PUSH`, which does not align SP either ([`Self::pop_word`]).
+    pub(super) fn push_word(
+        &mut self,
+        memory: &mut MemoryMap,
+        address: u32,
+        value: u32,
+        kind: AccessKind,
+    ) {
         self.charge_data(memory, address & !3, AccessWidth::Word, kind);
-        memory.write_u32(address & !3, value);
+        memory.write_u32(address, value);
     }
 
     /// Word load; a misaligned address rotates the aligned word right by the byte offset.
@@ -876,6 +893,11 @@ mod tests {
         // A word starts the block with its first halfword only.
         assert_eq!(data_step(0, 0xE591_0000, BLOCK), 2 + 8);
         assert_eq!(data_step(0, 0xE591_0000, BLOCK - 4), 2 + 8);
+        // POP {r0, r2} with a misaligned SP pays for the aligned words.
+        let state = ExecutionState::Thumb;
+        let pop = |sp| step_all(state, 0, CODE, &[0xBC05], sp, 0)[0];
+        assert_eq!(pop(BLOCK - 3), 2 + 8 + 8);
+        assert_eq!(pop(BLOCK - 7), 2 + 8 + 6);
     }
 
     /// Third window, first access faster than the second (5 or 4 against 9 cycles): a store whose

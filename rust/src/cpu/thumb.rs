@@ -138,13 +138,13 @@ impl ThumbCpu {
 
             for register in 0..8 {
                 if registers & (1 << register) != 0 {
-                    self.write_word(memory, address, self.registers[register], access);
+                    self.push_word(memory, address, self.registers[register], access);
                     access = AccessKind::Sequential;
                     address = address.wrapping_add(4);
                 }
             }
             if include_lr {
-                self.write_word(memory, address, self.registers[14], access);
+                self.push_word(memory, address, self.registers[14], access);
             }
 
             self.registers[13] = new_stack;
@@ -168,14 +168,14 @@ impl ThumbCpu {
 
             for register in 0..8 {
                 if registers & (1 << register) != 0 {
-                    self.registers[register] = self.read_word(memory, address, access);
+                    self.registers[register] = self.pop_word(memory, address, access);
                     access = AccessKind::Sequential;
                     address = address.wrapping_add(4);
                 }
             }
             if include_pc {
                 // ARMv4T ignores bit 0 here: POP {pc} never leaves Thumb state.
-                let target = self.read_word(memory, address, access);
+                let target = self.pop_word(memory, address, access);
                 self.write_pc(target);
             }
             self.charge_internal(1);
@@ -891,6 +891,26 @@ mod tests {
         cpu.registers[0] = 0;
         cpu.step(&mut memory).unwrap();
         assert_eq!(cpu.registers[0], 0xABCD);
+    }
+
+    /// `PUSH` and `POP` pass a misaligned SP on, and save memory stores and returns single bytes.
+    #[test]
+    fn push_and_pop_with_a_misaligned_stack_access_the_addressed_byte_of_save_memory() {
+        let mut memory = MemoryMap::new();
+        let mut rom = program(&[0xB401, 0xBC02]); // PUSH {r0}; POP {r1}
+        rom.extend_from_slice(b"SRAM_V113");
+        memory.load_cartridge(&rom);
+        let mut cpu = ThumbCpu::new(ROM_BASE);
+        cpu.registers[0] = 0x4433_2211;
+        cpu.registers[13] = 0x0E00_0105;
+
+        cpu.step(&mut memory).unwrap();
+        assert_eq!(memory.read_u8(0x0E00_0101), 0x22);
+        assert_eq!(memory.read_u8(0x0E00_0100), 0xFF);
+
+        cpu.step(&mut memory).unwrap();
+        assert_eq!(cpu.registers[1], 0x2222_2222);
+        assert_eq!(cpu.registers[13], 0x0E00_0105);
     }
 
     #[test]
