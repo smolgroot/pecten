@@ -26,10 +26,10 @@ export function LibraryPage({ library, onPlay, onError }: { library: Library; on
   const favoriteCount = games.filter((game) => game.favorite).length
   const visible = arrangeLibrary(games, { query, filter, sort }, playTimes)
   const toggleFavorite = (game: SavedGame) => {
-    library.setFavorite(game.id, !game.favorite).catch((error: unknown) => onError(`Could not update favorites: ${describeError(error).message}`))
+    library.setFavorite(game, !game.favorite).catch((error: unknown) => onError(`Could not update favorites: ${describeError(error).message}`))
   }
-  const remove = (id: string) => {
-    library.remove(id).catch((error: unknown) => onError(`Could not remove the game: ${describeError(error).message}`))
+  const remove = (game: SavedGame) => {
+    library.remove(game).catch((error: unknown) => onError(`Could not remove the game: ${describeError(error).message}`))
   }
   const filtering = query.trim() !== '' || filter !== 'all'
 
@@ -73,7 +73,7 @@ export function LibraryPage({ library, onPlay, onError }: { library: Library; on
           <p>{pendingRemoval.name} will be removed from your library. Its saves and play time are kept and come back if you load the same ROM again.</p>
           <div className="leave-actions">
             <button type="button" className="secondary-button" onClick={() => setPendingRemoval(null)} autoFocus>Keep it</button>
-            <button type="button" className="primary-button danger-button" onClick={() => { const { id } = pendingRemoval; setPendingRemoval(null); remove(id) }}><Trash2 size={17} /> Remove</button>
+            <button type="button" className="primary-button danger-button" onClick={() => { setPendingRemoval(null); remove(pendingRemoval) }}><Trash2 size={17} /> Remove</button>
           </div>
         </section>
       </div>}

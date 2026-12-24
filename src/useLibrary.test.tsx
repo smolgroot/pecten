@@ -2,8 +2,10 @@ import { act, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { hashRom } from './backupStorage'
 import { fakeIndexedDB } from './fakeIndexedDB'
 import { LibraryPage } from './LibraryPage'
+import type { SavedGame } from './savedGames'
 import { useLibrary, type Library } from './useLibrary'
 
 declare global {
@@ -41,12 +43,38 @@ async function visit() {
 function storeOld(id: string, name: string, rom: Uint8Array, playedAt: number, more: { screenshot?: string; favorite?: boolean } = {}) {
   games.set(id, { id, name, playedAt, screenshot: '', rom: rom.slice().buffer, ...more })
 }
+const stored = (id: string) => games.get(id) as SavedGame
 const storePlayTimes = (times: Record<string, number>) => localStorage.setItem('pecten.playTime', JSON.stringify(times))
 const playTimes = () => JSON.parse(localStorage.getItem('pecten.playTime') ?? '{}') as Record<string, number>
 const add = (name: string, rom: Uint8Array, screenshot = '') => act(() => library.add({ name, rom, screenshot }))
 const entry = (name: string) => library.games.find((game) => game.name === name)
 const names = () => library.games.map((game) => game.name).sort()
 const text = () => container.textContent ?? ''
+
+/** Runs `action` just before the merge, which is the first to write, opens the transaction that replaces the entries. */
+function atMerge(action: () => void) {
+  const database = fakeIndexedDB({ 'gba-wasm-library/games': games }, faults)
+  let merging = false
+  vi.stubGlobal('indexedDB', {
+    open: (name: string) => {
+      const request = database.open(name)
+      const succeed = () => {
+        const opened = request.result as { transaction: (stores: string, mode?: IDBTransactionMode) => unknown }
+        const begin = opened.transaction
+        opened.transaction = (stores, mode) => {
+          if (mode === 'readwrite' && !merging) {
+            merging = true
+            action()
+          }
+          return begin(stores, mode)
+        }
+      }
+      let onsuccess: (() => void) | null = null
+      Object.defineProperty(request, 'onsuccess', { get: () => () => { succeed(); onsuccess?.() }, set: (value) => { onsuccess = value } })
+      return request
+    },
+  })
+}
 
 beforeEach(async () => {
   localStorage.clear()
@@ -236,9 +264,10 @@ describe('merging duplicates of earlier versions', () => {
       storeOld('1', 'Removed', romA, 1000)
       storeOld('2', 'Starred', romB, 2000)
       await visitHeld()
-      await act(() => library.remove('1'))
-      await act(() => library.setFavorite('2', true))
+      const removed = library.remove(entry('Removed')!)
+      const starred = library.setFavorite(entry('Starred')!, true)
       await finish()
+      await act(() => Promise.all([removed, starred]))
       expect(names()).toEqual(['Starred'])
       expect(entry('Starred')!.favorite).toBe(true)
     })
@@ -270,32 +299,107 @@ describe('merging duplicates of earlier versions', () => {
   it('starts over when a game is added just before the entries are replaced', async () => {
     storeOld('1', 'Old', romA, 1000, { favorite: true })
     storePlayTimes({ Old: 5 * MINUTE })
-    // The first write transaction of the visit is the merge; the other tab gets in ahead of it.
-    const database = fakeIndexedDB({ 'gba-wasm-library/games': games }, faults)
     let raced = false
-    vi.stubGlobal('indexedDB', {
-      open: (name: string) => {
-        const request = database.open(name)
-        const succeed = () => {
-          const opened = request.result as { transaction: (stores: string, mode?: IDBTransactionMode) => unknown }
-          const begin = opened.transaction
-          opened.transaction = (stores, mode) => {
-            if (mode === 'readwrite' && !raced) {
-              raced = true
-              storeOld('2', 'New', romA, 2000)
-            }
-            return begin(stores, mode)
-          }
-        }
-        let onsuccess: (() => void) | null = null
-        Object.defineProperty(request, 'onsuccess', { get: () => () => { succeed(); onsuccess?.() }, set: (value) => { onsuccess = value } })
-        return request
-      },
+    atMerge(() => {
+      raced = true
+      // As another tab would.
+      storeOld('2', 'New', romA, 2000)
     })
     await visit()
     expect(raced).toBe(true)
     expect(names()).toEqual(['New'])
     expect(entry('New')!.favorite).toBe(true)
     expect(playTimes()).toEqual({ New: 5 * MINUTE })
+  })
+  // The browser makes such a change wait for the merge, after which the entry has another id.
+  describe('while it replaces the entries', () => {
+    /** Makes a change that reaches the database behind the merge. */
+    async function changeDuringMerge(change: (game: SavedGame) => Promise<void>) {
+      storeOld('1', 'Game', romA, 1000)
+      const game = stored('1')
+      let changed: Promise<void> | undefined
+      atMerge(() => { changed = change(game) })
+      await visit()
+      await act(() => changed!)
+      expect([...games.keys()]).not.toContain('1')
+    }
+
+    it('keeps a changed favorite', async () => {
+      await changeDuringMerge((game) => library.setFavorite(game, true))
+      expect(entry('Game')!.favorite).toBe(true)
+    })
+
+    it('removes a game', async () => {
+      await changeDuringMerge((game) => library.remove(game))
+      expect(names()).toEqual([])
+      expect(games.size).toBe(0)
+    })
+
+    it('records that a game was started', async () => {
+      const before = Date.now()
+      await changeDuringMerge((game) => library.markPlayed(game))
+      expect(entry('Game')!.playedAt).toBeGreaterThanOrEqual(before)
+    })
+  })
+
+  describe('in another tab', () => {
+    /** Shows a game that another tab gives its new id only afterwards. */
+    async function visitThenMergeElsewhere() {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      storeOld('1', 'Game', romA, 1000)
+      faults.writes = new Error('disk full')
+      await visit()
+      faults.writes = undefined
+      const id = await hashRom(romA)
+      games.set(id, { ...stored('1'), id })
+      games.delete('1')
+      return entry('Game')!
+    }
+
+    it('still changes the favorite', async () => {
+      const game = await visitThenMergeElsewhere()
+      await act(() => library.setFavorite(game, true))
+      expect(entry('Game')!.favorite).toBe(true)
+    })
+
+    it('still removes the game', async () => {
+      const game = await visitThenMergeElsewhere()
+      await act(() => library.remove(game))
+      expect(names()).toEqual([])
+    })
+
+    it('still records that the game was started', async () => {
+      const game = await visitThenMergeElsewhere()
+      await act(() => library.markPlayed(game))
+      expect(entry('Game')!.playedAt).toBeGreaterThan(1000)
+    })
+  })
+})
+
+describe('a game that is gone, because another tab removed it', () => {
+  async function visitThenRemoveElsewhere() {
+    await visit()
+    await add('Game', romA)
+    games.clear()
+    return entry('Game')!
+  }
+
+  it('tells the player that it cannot be made a favorite', async () => {
+    await visitThenRemoveElsewhere()
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Add to favorites: Game"]')!.click())
+    await settle()
+    expect(errors).toEqual(['Could not update favorites: The game is no longer in your library.'])
+    expect(games.size).toBe(0)
+  })
+
+  it('rejects the record that it was started', async () => {
+    const game = await visitThenRemoveElsewhere()
+    await expect(library.markPlayed(game)).rejects.toThrow('no longer in your library')
+  })
+
+  it('can be removed', async () => {
+    const game = await visitThenRemoveElsewhere()
+    await act(() => library.remove(game))
+    expect(names()).toEqual([])
   })
 })
