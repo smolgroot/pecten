@@ -21,9 +21,30 @@
 
 Video memory has a 16-bit bus. A byte store to palette RAM, or to background VRAM (`0x06000000`-`0x0600FFFF` in tile modes, up to `0x06013FFF` in bitmap modes 3-5), writes the byte to both halves of the halfword. Byte stores to OBJ VRAM and OAM are ignored.
 
-Each cartridge ROM window (`0x08000000`, `0x0A000000`, `0x0C000000`) maps the loaded image at offset zero, and reads past the image return `0xFF`. Images are limited to 32 MiB. ROM writes are ignored, except at the [clock port](#cartridge-clock), and the ROM bytes are never modified. Cartridge wait states are not modeled.
+Each cartridge ROM window (`0x08000000`, `0x0A000000`, `0x0C000000`) maps the loaded image at offset zero, and reads past the image return `0xFF`. Images are limited to 32 MiB. ROM writes are ignored, except at the [clock port](#cartridge-clock), and the ROM bytes are never modified. Cartridge [wait states](#access-costs) are not modeled.
 
 Only code running in the BIOS reads the BIOS image; other reads return the BIOS latch, the last opcode fetched from it ([HLE BIOS](./bios.md#generated-image)). Unmapped addresses return the opcode the CPU prefetched last (open bus), as [GBATEK](https://problemkaputt.de/gbatek.htm#gbaunpredictablethings) describes. In Thumb code running from IWRAM, the half that keeps the old bus value is approximated by the halfword at `pc + 2`.
+
+## Access costs
+
+`MemoryMap::access_cycles` (`rust/src/memory/access.rs`) gives the cycles of one CPU access, for opcode fetches and data. The values are totals from the [GBATEK memory map](https://problemkaputt.de/gbatek.htm#gbamemorymap) and hold at mirrored addresses too:
+
+| Region | 8-bit | 16-bit | 32-bit |
+| --- | ---: | ---: | ---: |
+| BIOS, IWRAM, I/O, OAM | 1 | 1 | 1 |
+| Palette, VRAM | 1 | 1 | 2 |
+| EWRAM | 3 | 3 | 6 |
+| Unmapped addresses | 1 | 1 | 1 |
+| Cartridge ROM, cartridge backup | 1 | 1 | 1 |
+
+EWRAM, palette, and VRAM have a 16-bit bus, so a word takes two accesses. [Timing](./thumb-cpu.md#timing) describes how an instruction adds up its accesses.
+
+Approximations:
+- On hardware, a CPU access to palette RAM or VRAM takes 1 cycle more while the display is drawing from that memory. Pecten never charges it.
+- Cartridge ROM and backup costs do not follow `WAITCNT` yet (TIME-02).
+- The undocumented register that changes EWRAM timing has no effect.
+
+DMA does not use these costs ([DMA](#dma)).
 
 ## Cartridge backup
 
