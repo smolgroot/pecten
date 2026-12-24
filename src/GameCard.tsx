@@ -20,8 +20,8 @@ export function GameCard({ game, playTime, showLastPlayed, onPlay, onToggleFavor
       <button className={game.favorite ? 'game-action favorite-button active' : 'game-action favorite-button'} onClick={onToggleFavorite} aria-pressed={Boolean(game.favorite)} aria-label={`${game.favorite ? 'Remove from favorites:' : 'Add to favorites:'} ${game.name}`} title={game.favorite ? 'Remove from favorites' : 'Add to favorites'}><Star size={18} fill={game.favorite ? 'currentColor' : 'none'} /></button>
       <h2 title={game.name}>{game.name}</h2>
       <GameMenu name={game.name} onEditTags={onEditTags} onDelete={onDelete} />
-      {showLastPlayed && <p className="game-last-played">Last played {formatSavedDate(game.playedAt)}</p>}
-      <p className="game-play-time"><Clock size={12} role="img" aria-label="Time played" aria-hidden={false} /> {formatPlayTime(playTime)}</p>
+      {showLastPlayed && game.playedAt !== undefined && <p className="game-last-played">Last played {formatSavedDate(game.playedAt)}</p>}
+      <p className="game-play-time"><Clock size={12} role="img" aria-label="Time played" aria-hidden={false} /> {formatPlayTime(playTime, game.playedAt !== undefined)}</p>
       {game.tags && game.tags.length > 0 && <ul className="game-tags" aria-label="Tags">{game.tags.map((tag) => <li key={tag}>{tag}</li>)}</ul>}
     </article>
   )

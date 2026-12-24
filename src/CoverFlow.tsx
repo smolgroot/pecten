@@ -12,6 +12,8 @@ import ChevronRight from '@mui/icons-material/ChevronRight'
 import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded'
 import FileUploadOutlined from '@mui/icons-material/FileUploadOutlined'
 import { boxArtSources, type ShowcaseItem } from './featuredGames'
+import { formatPlayTime, getPlayTime } from './playStats'
+import type { SavedGame } from './savedGames'
 import { VelocityTracker, clamp, inertiaTarget, isAtRest, stepSpring, withOverscroll } from './coverFlowMotion'
 
 const AUTOPLAY_INTERVAL_MS = 3500
@@ -25,8 +27,10 @@ function coverSources(item: ShowcaseItem) {
   return [...(item.saved ? boxArtSources(item.saved.name, import.meta.env.BASE_URL) : []), item.saved?.screenshot].filter((source): source is string => Boolean(source))
 }
 
-function formatPlayedDate(timestamp: number) {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(timestamp)
+/** When the game was last started. One added without starting it has at most the play time of an earlier copy. */
+function formatPlayed({ name, playedAt }: SavedGame) {
+  if (playedAt === undefined) return formatPlayTime(getPlayTime(name))
+  return `Played ${new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(playedAt)}`
 }
 
 // Horizontal drag, in pixels, before a press on the covers becomes a drag instead of a click.
@@ -328,7 +332,7 @@ export function CoverFlow({ items, onLaunch }: CoverFlowProps) {
         </Typography>
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
           <Typography sx={{ color: 'text.secondary', font: '11px var(--mono)' }}>
-            {current.saved ? `Played ${formatPlayedDate(current.saved.playedAt)}` : current.featured?.year}
+            {current.saved ? formatPlayed(current.saved) : current.featured?.year}
           </Typography>
           <Chip
             size="small"
