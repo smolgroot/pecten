@@ -236,7 +236,7 @@ describe('merging duplicates of earlier versions', () => {
       storeOld('1', 'Removed', romA, 1000)
       storeOld('2', 'Starred', romB, 2000)
       await visitHeld()
-      await act(() => library.remove('1'))
+      await act(() => library.remove(entry('Removed')!, { eraseProgress: false }))
       await act(() => library.setFavorite('2', true))
       await finish()
       expect(names()).toEqual(['Starred'])

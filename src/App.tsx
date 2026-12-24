@@ -3,7 +3,7 @@ import { ArrowDownToLine, ArrowLeft, Blend, BookOpen, ChevronRight, Clock, CodeX
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { loadPecten, type PectenEmulator } from './wasmBridge'
 import type { SavedGame } from './savedGames'
-import { useLibrary } from './useLibrary'
+import { useLibrary, type WithGameClosed } from './useLibrary'
 import { LibraryPage } from './LibraryPage'
 import { GameBoxArt } from './GameBoxArt'
 import { describeError } from './describeError'
@@ -223,9 +223,46 @@ function App() {
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const [activeGame, setActiveGame] = useState<ActiveGame | null>(null)
-  const library = useLibrary()
-  const { games: savedGames, add: addToLibrary, markPlayed, updateScreenshot } = library
   const [appStatus, setAppStatus] = useState('Initializing WebAssembly')
+  // The game in `activeGame`, for work that goes on across renders.
+  const activeGameRef = useRef<ActiveGame | null>(null)
+  // Launches and deletions share one count, so that a launch can tell whether its game was deleted since it began.
+  const launchOrderRef = useRef(0)
+  const deletedAtRef = useRef(new Map<string, number>())
+  const withGameClosed = useCallback<WithGameClosed>(async (romHash, { keepProgress }, change) => {
+    // Launches of this game are cancelled until the change is done.
+    deletedAtRef.current.set(romHash, Infinity)
+    try {
+      const game = activeGameRef.current
+      if (game?.romHash === romHash) {
+        if (keepProgress) {
+          // The play page has stored its changes when it closed; this picks up any made since.
+          const tracker = saveTrackerRef.current ?? new SaveTracker(game.emulator, (changes) => {
+            // `settle` tries again and reports the error.
+            void game.saves.store(changes).catch(() => undefined)
+          })
+          tracker.flush()
+          await game.saves.settle()
+        } else {
+          game.saves.discard()
+        }
+        // Another game may have replaced it in the meantime.
+        if (activeGameRef.current === game) {
+          saveTrackerRef.current?.close()
+          retiredEmulatorsRef.current.push(game.emulator)
+          emulatorRef.current = null
+          activeGameRef.current = null
+          setActiveGame(null)
+          setAppStatus(`Closed ${game.name}`)
+        }
+      }
+      await change()
+    } finally {
+      deletedAtRef.current.set(romHash, ++launchOrderRef.current)
+    }
+  }, [])
+  const library = useLibrary(withGameClosed)
+  const { games: savedGames, add: addToLibrary, markPlayed, updateScreenshot } = library
   const [romLoadLog, setRomLoadLog] = useState<string | null>(null)
   const [launchQuestion, setLaunchQuestion] = useState<LaunchQuestion | null>(null)
   const launchAnswerRef = useRef<((answer: SaveProblemAnswer) => void) | null>(null)
@@ -259,6 +296,7 @@ function App() {
       saveTracker.current?.close()
       emulatorRef.current?.free()
       emulatorRef.current = null
+      activeGameRef.current = null
       for (const emulator of retiredEmulators.current.splice(0)) emulator.free()
     }
   }, [])
@@ -281,9 +319,14 @@ function App() {
   /**
    * With `resume`, continues from the snapshot taken when this ROM last stopped, if there is one.
    * `importedSave` replaces the stored save. When the launch fails, or the
-   * player cancels it because the stored save cannot be loaded, the previous game goes on.
+   * player cancels it because the stored save cannot be loaded, the previous game goes on. Deleting
+   * the game meanwhile cancels its launch.
    */
   async function executeRom(rom: Uint8Array, name: string, { resume = false, importedSave }: { resume?: boolean; importedSave?: Uint8Array } = {}) {
+    const launchOrder = ++launchOrderRef.current
+    const cancelIfDeleted = () => {
+      if ((deletedAtRef.current.get(romHash) ?? 0) > launchOrder) throw new LaunchCancelledError()
+    }
     const wasm = await loadPecten()
     const info = wasm.inspect_rom(rom)
     // Restoring a suspended state below cancels the boot animation.
@@ -333,10 +376,13 @@ function App() {
       pixels = emulator.step_frame()
       if (importedSave) {
         // A snapshot keeps the game's memory from before the import, which would overwrite it.
+        cancelIfDeleted()
         await deleteSuspendState(romHash)
+        cancelIfDeleted()
         // Stored last, so a failed import leaves the previous save in place.
         await storeBackup(romHash, backupType, { data: importedSave }, { replaceRejected: true })
       }
+      cancelIfDeleted()
     } catch (error) {
       emulator.free()
       previousSaves?.resume()
@@ -346,7 +392,8 @@ function App() {
     if (emulatorRef.current) retiredEmulatorsRef.current.push(emulatorRef.current)
     emulatorRef.current = emulator
     const status = `${info}: ${hasVisibleVideo(pixels) ? 'running' : 'no video output yet'}${saveStatus}`
-    setActiveGame({ launchId: ++launchIdRef.current, name, status, pixels, emulator, rom, romHash, backupType, saves })
+    activeGameRef.current = { launchId: ++launchIdRef.current, name, status, pixels, emulator, rom, romHash, backupType, saves }
+    setActiveGame(activeGameRef.current)
     setAppStatus(status)
     return pixels
   }
@@ -760,7 +807,7 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
       last = now
       // A long gap means the device slept or the timer was throttled; do not count it.
       if (elapsed > PLAY_TIME_TICK_MS * 3) return
-      if (pausedRef.current || game.saves.getPhase() === 'asking' || runtimeErrorRef.current || document.visibilityState !== 'visible') return
+      if (pausedRef.current || ['asking', 'discarded'].includes(game.saves.getPhase()) || runtimeErrorRef.current || document.visibilityState !== 'visible') return
       addPlayTime(game.name, elapsed)
     }
     const timer = window.setInterval(tick, PLAY_TIME_TICK_MS)

@@ -36,7 +36,7 @@ Each ROM has one entry, recognized by its contents. Loading it again, even from 
 
 - The **star** on a cover makes the game a favorite. Favorites stay at the top, and the **Favorites** tab shows only them.
 - **Search** by name, and **sort** by recently played, name, or most played.
-- The **⋯** button under a cover opens the menu of the game. **Delete** removes the game after you confirm.
+- The **⋯** button under a cover opens the menu of the game. **Delete** removes the game after you confirm, and can [erase its progress](#delete-a-game) too.
 - Each game shows the **time played**. The same figure appears in the game's **Details** (the side card on the play screen). It counts only while the game runs: not while paused, in a background tab, or after an error.
 - The two buttons at the end of the toolbar switch between the **grid** and a compact **list**, which also shows when you last started each game. Your choice is remembered on this device.
 
@@ -50,8 +50,17 @@ A cover is the game's box art when Pecten finds it by the name of the ROM file. 
 
 The picture is updated each time the game saves or you save a state, so it shows where you left off.
 
+### Delete a game
+
+**Delete** in the menu of a game asks for confirmation, and you choose what happens to your progress:
+
+- **By default, it is kept.** Only the ROM copy is deleted. If you load the same ROM again, its save, save states, and play time come back, because saves are tied to the ROM contents (see [Saved Games](./saves.md)).
+- **With Also delete saves and save states**, Pecten also erases the game save, the save states, the [automatic snapshot](./saves.md#resume-where-you-left-off), and the play time. The play time stays if another game in your library has the same name.
+
+If the game is still loaded, deleting it closes it. If something cannot be deleted, the status bar at the bottom of the page says why, and the game stays in your library so that you can try again.
+
 ::: warning
-Deleting a game from the library deletes the ROM copy, not its saves or its play time. If you load the same ROM again, its save and save states come back, because they are tied to the ROM contents (see [Saved Games](./saves.md)).
+Erasing cannot be undone. The option is off each time you delete a game. [Download the save](./saves.md#export-a-save) first if you might want it back.
 :::
 
 ## Install as an app

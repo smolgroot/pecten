@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { deleteSavedGame, getSavedGames, markSavedGamePlayed, mergeSavedGames, saveGame, setSavedGameFavorite, updateSavedGameScreenshot, type SavedGame } from './savedGames'
+import { hashRom } from './backupStorage'
+import { deleteSavedGame, eraseGameProgress, getSavedGames, isRomHash, markSavedGamePlayed, mergeSavedGames, saveGame, setSavedGameFavorite, updateSavedGameScreenshot, type SavedGame } from './savedGames'
 
 /** The ROMs kept on this device, newest first, and every way to change them. Changes reject when the browser refuses them. */
 export type Library = {
@@ -8,13 +9,22 @@ export type Library = {
   add: (game: { name: string; rom: Uint8Array; screenshot: string }) => Promise<void>
   /** Records that a game of the library was started. */
   markPlayed: (game: SavedGame) => Promise<void>
-  remove: (id: string) => Promise<void>
+  /** Deletes a game. When that fails, it stays in the library, even if its progress has been erased. */
+  remove: (game: SavedGame, options: { eraseProgress: boolean }) => Promise<void>
   setFavorite: (id: string, favorite: boolean) => Promise<void>
   /** Shows a gameplay frame as the picture of a ROM. */
   updateScreenshot: (romHash: string, screenshot: string) => Promise<void>
 }
 
-export function useLibrary(): Library {
+/**
+ * Closes the game with this ROM if it is loaded, and keeps it closed while `change` runs. With
+ * `keepProgress`, what the game has not stored yet is stored first; otherwise it is discarded.
+ */
+export type WithGameClosed = (romHash: string, options: { keepProgress: boolean }, change: () => Promise<void>) => Promise<void>
+
+const nothingLoaded: WithGameClosed = (_romHash, _options, change) => change()
+
+export function useLibrary(withGameClosed: WithGameClosed = nothingLoaded): Library {
   const [games, setGames] = useState<SavedGame[]>([])
   const refresh = useCallback(async () => setGames(await getSavedGames()), [])
 
@@ -47,10 +57,17 @@ export function useLibrary(): Library {
     await refresh()
   }, [refresh])
 
-  const remove = useCallback(async (id: string) => {
-    await deleteSavedGame(currentId(id))
+  const remove = useCallback(async ({ id: shownId, name, rom }: SavedGame, { eraseProgress }: { eraseProgress: boolean }) => {
+    // The names of the entries decide whether their play time goes, so they must not change meanwhile.
+    if (eraseProgress) await merging.current
+    const romHash = isRomHash(shownId) ? shownId : await hashRom(new Uint8Array(rom))
+    await withGameClosed(romHash, { keepProgress: !eraseProgress }, async () => {
+      // The entry goes last, so that a failure leaves the game to try again.
+      if (eraseProgress) await eraseGameProgress(currentId(shownId), name, romHash)
+      await deleteSavedGame(currentId(shownId))
+    })
     await refresh()
-  }, [refresh])
+  }, [refresh, withGameClosed])
 
   const setFavorite = useCallback(async (id: string, favorite: boolean) => {
     await setSavedGameFavorite(currentId(id), favorite)
