@@ -8,13 +8,29 @@ type Request = { result: unknown; error: Error | null; onsuccess: (() => void) |
  * database does. While `faults.reads` or `faults.writes` is set, those fail with it.
  *
  * As in a browser, writes reach the records only when their transaction completes, all together, and a
- * transaction with no request left accepts no more. Transactions are not made to wait for each other.
+ * transaction with no request left accepts no more. A transaction that writes shares its stores with no
+ * other: whichever is opened later waits for the earlier one to finish.
  */
 export function fakeIndexedDB(records: Records | Record<string, Records>, faults: Faults = {}) {
   const stores: Record<string, Records> = records instanceof Map ? { 'gba-wasm-saves/backups': records } : records
-  const run = (action: () => unknown, fault?: Error) => {
+  type Waiting = { stores: string[]; mode: IDBTransactionMode; started: boolean; start: () => void }
+  /** The transactions that have not finished, in the order they were opened. */
+  const unfinished: Waiting[] = []
+  const startThoseFree = () => {
+    unfinished.forEach((transaction, index) => {
+      if (transaction.started) return
+      const blocked = unfinished.slice(0, index).some((earlier) => (
+        (earlier.mode === 'readwrite' || transaction.mode === 'readwrite') && earlier.stores.some((store) => transaction.stores.includes(store))
+      ))
+      if (blocked) return
+      transaction.started = true
+      transaction.start()
+    })
+  }
+
+  const run = (action: () => unknown, fault?: Error, whenStarted: (step: () => void) => void = queueMicrotask) => {
     const request: Request = { result: undefined, error: null, onsuccess: null, onerror: null }
-    queueMicrotask(() => {
+    whenStarted(() => {
       if (fault) {
         request.error = fault
         request.onerror?.()
@@ -26,7 +42,7 @@ export function fakeIndexedDB(records: Records | Record<string, Records>, faults
     return request
   }
 
-  const openTransaction = (database: string, mode: IDBTransactionMode) => {
+  const openTransaction = (database: string, names: string[], mode: IDBTransactionMode) => {
     const transaction = {
       objectStore,
       abort: () => { finish(null) },
@@ -36,11 +52,28 @@ export function fakeIndexedDB(records: Records | Record<string, Records>, faults
       onabort: null as (() => void) | null,
     }
     let open = true
+    const waitingSteps: (() => void)[] = []
+    const turn: Waiting = {
+      stores: names.map((name) => `${database}/${name}`),
+      mode,
+      started: false,
+      start: () => {
+        for (const step of waitingSteps) queueMicrotask(step)
+        // Long after the last request of the transaction.
+        setTimeout(() => finish(transaction.error, !transaction.error))
+      },
+    }
+    const whenStarted = (step: () => void) => {
+      if (turn.started) queueMicrotask(step)
+      else waitingSteps.push(step)
+    }
     const written = new Map<Records, Map<string, unknown>>()
 
     function finish(error: Error | null, complete = false) {
       if (!open) return
       open = false
+      unfinished.splice(unfinished.indexOf(turn), 1)
+      queueMicrotask(startThoseFree)
       if (complete) {
         for (const [store, changes] of written) {
           for (const [key, value] of changes) {
@@ -63,7 +96,7 @@ export function fakeIndexedDB(records: Records | Record<string, Records>, faults
       written.set(live, changes)
       const request = (action: () => unknown, fault?: Error) => {
         if (!open) throw new DOMException('The transaction has finished.', 'TransactionInactiveError')
-        return run(action, fault)
+        return run(action, fault, whenStarted)
       }
       const write = (key: string, value: unknown) => {
         if (mode === 'readonly') throw new DOMException('The transaction is read-only.', 'ReadOnlyError')
@@ -83,14 +116,14 @@ export function fakeIndexedDB(records: Records | Record<string, Records>, faults
       }
     }
 
-    // Long after the last request of the transaction.
-    setTimeout(() => finish(transaction.error, !transaction.error))
+    unfinished.push(turn)
+    startThoseFree()
     return transaction
   }
 
   return {
     open: (database: string) => run(() => ({
-      transaction: (_stores: string | string[], mode: IDBTransactionMode = 'readonly') => openTransaction(database, mode),
+      transaction: (names: string | string[], mode: IDBTransactionMode = 'readonly') => openTransaction(database, [names].flat(), mode),
       close: () => undefined,
     })),
   }
