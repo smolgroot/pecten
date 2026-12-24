@@ -189,6 +189,7 @@ The app shell owns user experience: controls, canvas presentation, input handlin
 | `backupStorage.ts`, `savedGames.ts` | IndexedDB storage for saves and states, and for the ROM library; both identify a ROM by the hash of its contents |
 | `tags.ts`, `TagEditor.tsx` | The rules for game tags, and the controls to change them |
 | `addRoms.ts`, `AddRomsControls.tsx` | Adds ROM files to the library without starting them, one at a time |
+| `LibraryPage.tsx`, `GameCard.tsx`, `SelectionControls.tsx` | My Library, and changing several of its games together |
 | `CoverFlow.tsx`, `coverFlowMotion.ts`, `featuredGames.ts` | Home page cover flow |
 | `touchThemes.ts` | Touch-control colour themes (palettes in `App.css`) |
 | `InstallPrompt.tsx` | PWA install prompt |

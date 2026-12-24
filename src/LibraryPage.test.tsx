@@ -1,4 +1,4 @@
-import { act } from 'react'
+import { act, useEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -18,7 +18,7 @@ const SCREENSHOT = 'data:image/png;base64,AAAA'
 let records: Map<string, unknown>
 let backups: Map<string, unknown>
 let states: Map<string, unknown>
-let faults: { reads?: Error; writes?: Error }
+let faults: { reads?: Error; writes?: Error; writesTo?: Record<string, Error> }
 let container: HTMLDivElement
 let root: Root
 const onPlay = vi.fn<(game: SavedGame) => void>()
@@ -33,8 +33,14 @@ const core = {
 }
 const loadCore = async () => core
 
+/** Goes to another page and back, while the library stays as in the app. */
+let showPage: (visible: boolean) => void
+
 function Page() {
-  return <LibraryPage library={useLibrary({ loadCore })} onPlay={onPlay} onError={onError} />
+  const library = useLibrary({ loadCore })
+  const [visible, setVisible] = useState(true)
+  useEffect(() => { showPage = setVisible }, [])
+  return visible && <LibraryPage library={library} onPlay={onPlay} onError={onError} />
 }
 
 /** A made-up ROM hash for each name, so that every game is a ROM of its own. */
@@ -544,5 +550,215 @@ describe('tags', () => {
     typeTag('To finish')
     await eventually(() => expect(tagsOf('Alpha')).toEqual(['To finish']))
     expect(shown()).toHaveLength(2)
+  })
+})
+
+describe('several games at once', () => {
+  const dialog = () => document.querySelector('[role="dialog"]')
+  const selected = () => [...container.querySelectorAll('article button[aria-pressed="true"]')].map((button) => button.getAttribute('aria-label')!.replace('Select ', ''))
+  const searchField = () => container.querySelector<HTMLInputElement>('input[type="search"]')!
+  const search = (query: string) => change(searchField(), query)
+  const text = () => container.textContent
+
+  beforeEach(async () => {
+    store('Alpha', { tags: ['Puzzle'] })
+    store('Beta', { favorite: true })
+    store('Gamma')
+    await open()
+  })
+
+  it.each(['Grid', 'List'])('selects games in the %s instead of starting them, until the player leaves', async (layout) => {
+    const before = structuredClone(records)
+    click(layout)
+    click('Select')
+    expect(text()).toContain('0 selected')
+    expect(control('Delete')).toHaveProperty('disabled', true)
+    expect(control('Add tag')).toHaveProperty('disabled', true)
+    click('Select Alpha')
+    click('Select Beta')
+    expect(selected()).toEqual(['Beta', 'Alpha'])
+    expect(text()).toContain('2 selected')
+    click('Select Alpha')
+    expect(selected()).toEqual(['Beta'])
+
+    click('Select')
+    expect(text()).not.toContain('selected')
+    expect(records).toEqual(before)
+    expect(onPlay).not.toHaveBeenCalled()
+    click('Select')
+    expect(selected()).toEqual([])
+    click('Select')
+    click('Play Alpha')
+    expect(onPlay).toHaveBeenCalledOnce()
+  })
+
+  it('selects all games shown, or none, and drops those that a search or filter hides', () => {
+    click('Select')
+    click('Select all')
+    expect(selected()).toEqual(['Beta', 'Alpha', 'Gamma'])
+    click('Select none')
+    expect(selected()).toEqual([])
+
+    click('Select all')
+    search('alp')
+    expect(text()).toContain('1 selected')
+    search('')
+    expect(selected()).toEqual(['Alpha'])
+    click('Select all')
+    click('Favorites 1')
+    click('All 3')
+    expect(selected()).toEqual(['Beta'])
+    click('Select all')
+    click('Puzzle')
+    click('Puzzle')
+    expect(selected()).toEqual(['Alpha'])
+    search('nothing')
+    expect(text()).toContain('0 selected')
+    search('')
+    search('a')
+    click('Select all')
+    expect(selected()).toHaveLength(3)
+  })
+
+  const problems = () => [...container.querySelectorAll('[role="alert"] li')].map((item) => item.textContent)
+
+  it('deletes the selected games after one confirmation, and leaves Select mode', async () => {
+    backups.set(romHash('Alpha'), { romHash: romHash('Alpha') })
+    click('Select')
+    click('Select Alpha')
+    click('Select Gamma')
+    click('Delete')
+    expect(dialog()!.textContent).toContain('Delete 2 games?')
+    expect(records.size).toBe(3)
+    click('Keep them')
+    expect(selected()).toEqual(['Alpha', 'Gamma'])
+
+    click('Delete')
+    act(() => dialog()!.querySelector<HTMLElement>('.danger-button')!.click())
+    expect(dialog()).toBeNull()
+    await eventually(() => expect(shown()).toEqual(['Beta']))
+    expect([...records.keys()]).toEqual([romHash('Beta')])
+    expect(backups.size).toBe(1)
+    expect(text()).not.toContain('selected')
+    expect(problems()).toEqual([])
+  })
+
+  it('erases the progress of the selected games on request', async () => {
+    for (const name of ['Alpha', 'Beta', 'Gamma']) backups.set(romHash(name), { romHash: romHash(name) })
+    localStorage.setItem('pecten.playTime', JSON.stringify({ Alpha: 1, Beta: 2, Gamma: 3 }))
+    click('Select')
+    click('Select Alpha')
+    click('Select Gamma')
+    click('Delete')
+    act(() => dialog()!.querySelector<HTMLInputElement>('input')!.click())
+    act(() => dialog()!.querySelector<HTMLElement>('.danger-button')!.click())
+    await eventually(() => expect(shown()).toEqual(['Beta']))
+    expect([...backups.keys()]).toEqual([romHash('Beta')])
+    expect(JSON.parse(localStorage.getItem('pecten.playTime')!)).toEqual({ Beta: 2 })
+  })
+
+  it('names the games that could not be deleted, and keeps only those selected', async () => {
+    faults.writesTo = { [romHash('Alpha')]: new Error('disk full') }
+    click('Select')
+    click('Select all')
+    click('Delete')
+    act(() => dialog()!.querySelector<HTMLElement>('.danger-button')!.click())
+    // Nothing can be changed meanwhile.
+    expect(text()).toContain('Deleting 1 of 3')
+    for (const name of ['Select', 'Select Alpha', 'Select all', 'Select none', 'Add tag', 'Delete', 'Favorites 1', 'Puzzle']) expect(control(name)).toHaveProperty('disabled', true)
+    expect(searchField().disabled).toBe(true)
+
+    await eventually(() => expect(shown()).toEqual(['Alpha']))
+    expect(problems()).toEqual(['Alpha: disk full'])
+    expect(container.querySelector('[role="alert"]')!.textContent).toContain('1 game could not be deleted')
+    expect(selected()).toEqual(['Alpha'])
+
+    faults.writesTo = undefined
+    click('Delete')
+    act(() => dialog()!.querySelector<HTMLElement>('.danger-button')!.click())
+    await eventually(() => expect(text()).toContain('No games yet'))
+    expect(problems()).toEqual([])
+  })
+
+  it('still tells which games failed after the player has left the page meanwhile', async () => {
+    faults.writesTo = { [romHash('Alpha')]: new Error('disk full') }
+    click('Select')
+    click('Select all')
+    click('Delete')
+    act(() => dialog()!.querySelector<HTMLElement>('.danger-button')!.click())
+    act(() => showPage(false))
+    act(() => showPage(true))
+    expect(control('Select')).toHaveProperty('disabled', true)
+    await eventually(() => expect(problems()).toEqual(['Alpha: disk full']))
+    click('Dismiss')
+    expect(problems()).toEqual([])
+  })
+
+  const storedTags = () => ['Alpha', 'Beta', 'Gamma'].map((name) => (records.get(romHash(name)) as SavedGame).tags ?? [])
+  const newTag = () => dialog()!.querySelector<HTMLInputElement>('input[aria-label="New tag"]')!
+  function typeTag(tag: string) {
+    change(newTag(), tag)
+    act(() => newTag().form!.requestSubmit())
+  }
+
+  it('adds a suggested tag to the selected games, which keep their other tags', async () => {
+    click('Select')
+    click('Select Alpha')
+    click('Select Gamma')
+    click('Add tag')
+    expect(dialog()!.textContent).toContain('2 games')
+    click('RPG')
+    expect(dialog()).toBeNull()
+    expect(text()).toContain('Tagging 1 of 2')
+    await eventually(() => expect(text()).not.toMatch(/Tagging|selected/))
+    expect(storedTags()).toEqual([['Puzzle', 'RPG'], [], ['RPG']])
+    click('RPG')
+    expect(shown()).toEqual(['Alpha', 'Gamma'])
+  })
+
+  it('adds a custom tag in the spelling already in use', async () => {
+    store('Gamma', { tags: ['To finish'] })
+    close()
+    await open()
+    click('Select')
+    click('Select all')
+    click('Add tag')
+    typeTag(' to FINISH ')
+    await eventually(() => expect(text()).not.toMatch(/Tagging|selected/))
+    expect(storedTags()).toEqual([['Puzzle', 'To finish'], ['To finish'], ['To finish']])
+  })
+
+  it('names the games that could not be tagged, and keeps only those selected', async () => {
+    faults.writesTo = { [romHash('Alpha')]: new Error('disk full'), [romHash('Gamma')]: new Error('busy') }
+    click('Select')
+    click('Select all')
+    click('Add tag')
+    click('RPG')
+    await eventually(() => expect(problems()).toEqual(['Alpha: disk full', 'Gamma: busy']))
+    expect(container.querySelector('[role="alert"]')!.textContent).toContain('2 games could not be tagged')
+    expect(selected()).toEqual(['Alpha', 'Gamma'])
+    expect(storedTags()).toEqual([['Puzzle'], ['RPG'], []])
+  })
+
+  it('changes nothing when the tag dialog is closed, and returns to its button', () => {
+    click('Select')
+    click('Select Alpha')
+    control('Add tag').focus()
+    click('Add tag')
+    click('Cancel')
+    expect(dialog()).toBeNull()
+    expect(document.activeElement).toBe(control('Add tag'))
+    expect(selected()).toEqual(['Alpha'])
+    expect(storedTags()).toEqual([['Puzzle'], [], []])
+  })
+
+  it('leaves the focus on the Select button when its games have been changed', async () => {
+    click('Select')
+    click('Select Gamma')
+    control('Add tag').focus()
+    click('Add tag')
+    click('RPG')
+    await eventually(() => expect(text()).not.toMatch(/Tagging|selected/))
+    expect(document.activeElement).toBe(control('Select'))
   })
 })

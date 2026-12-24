@@ -285,6 +285,23 @@ describe('merging duplicates of earlier versions', () => {
       expect(entry('Game')!.tags).toEqual(['RPG'])
     })
 
+    it('keeps a game selected whose entry is merged', async () => {
+      storeOld('1', 'Game', romA, 1000)
+      storeOld('2', 'Copy', romA, 500)
+      storeOld('3', 'Other', romB, 2000)
+      await visitHeld()
+      const press = (name: string) => act(async () => [...document.querySelectorAll('button')].find((button) => (button.getAttribute('aria-label') ?? button.textContent?.trim()) === name)!.click())
+      await press('Select')
+      await press('Select Game')
+      await press('Select Copy')
+      await finish()
+      expect(text()).toContain('1 selected')
+      await press('Delete')
+      await act(async () => document.querySelector<HTMLButtonElement>('.danger-button')!.click())
+      await settle()
+      expect(names()).toEqual(['Other'])
+    })
+
     it('keeps a new picture', async () => {
       await visit()
       await add('Game', romA)
