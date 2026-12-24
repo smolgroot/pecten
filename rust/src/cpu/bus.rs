@@ -85,14 +85,17 @@ impl ThumbCpu {
         match self.code_fetches {
             CodeFetches::Sequential | CodeFetches::BiosService => {}
             CodeFetches::NonSequential => {
-                // Both kinds cost the same where a 128 KiB block starts, so that fetch is not
-                // charged twice. `WAITCNT` can make a first access faster than a second one; the
-                // lower bound keeps time moving forward.
                 let next = address.wrapping_add(3 * opcode_size(thumb));
-                let cycles = self.cycles + fetch_cycles(memory, next, thumb, NonSequential);
-                self.cycles = cycles
-                    .saturating_sub(fetch_cycles(memory, next, thumb, Sequential))
-                    .max(1);
+                // Below the cartridge, both kinds cost the same.
+                if next >= ROM_BASE {
+                    // They also do where a 128 KiB block starts, so that fetch is not charged
+                    // twice. `WAITCNT` can make a first access faster than a second one; the lower
+                    // bound keeps time moving forward.
+                    let cycles = self.cycles + fetch_cycles(memory, next, thumb, NonSequential);
+                    self.cycles = cycles
+                        .saturating_sub(fetch_cycles(memory, next, thumb, Sequential))
+                        .max(1);
+                }
             }
             CodeFetches::Refill => {
                 // The state may have changed with the program counter (BX, exception return).
