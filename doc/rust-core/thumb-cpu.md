@@ -98,7 +98,7 @@ An instruction costs the sum of the accesses it makes and its internal cycles. `
 
 `MemoryMap::access_cycles` (`rust/src/memory/access.rs`) prices every access from its address, width, and N or S kind. It is the only place that does. The table holds when every access takes 1 cycle, as in internal work RAM. In external work RAM, palette RAM, VRAM, and the cartridge, each N or S takes the [cost of the region](./memory-map.md#access-costs), for opcode fetches and data alike. A refill is priced at the target: a `BX` from internal work RAM to ARM code in external work RAM takes 1 + 6 + 6 cycles.
 
-**Not modeled:** there is no prefetch buffer (TIME-03), so games that turn on the prefetch buffer run cartridge code slower than on hardware ([Cartridge timing](./memory-map.md#cartridge-timing)). Accesses to palette RAM and VRAM never wait for the display, although hardware adds a cycle while it is drawing from that memory.
+**Not modeled:** there is no prefetch buffer (TIME-03, [Cartridge timing](./memory-map.md#cartridge-timing)). Accesses to palette RAM and VRAM never wait for the display, although hardware adds a cycle while it is drawing from that memory.
 
 DMA, BIOS services, open-bus values, rendering, and host reads are not CPU accesses and are not charged there.
 
