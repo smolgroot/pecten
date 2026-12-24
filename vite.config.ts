@@ -13,7 +13,7 @@ export default defineConfig({
       workbox: {
         navigateFallbackDenylist: [/^\/docs(?:\/|$)/],
         runtimeCaching: [{
-          urlPattern: /^https:\/\/thumbnails\.libretro\.com\/.*\.png$/,
+          urlPattern: /^https:\/\/(?:raw\.githubusercontent\.com\/libretro-thumbnails|thumbnails\.libretro\.com)\/.*\.png$/,
           handler: 'CacheFirst',
           options: {
             cacheName: 'libretro-covers',

@@ -107,10 +107,12 @@ afterEach(() => {
 })
 
 describe('covers', () => {
-  it('tries the bundled box art, libretro, and the screenshot, then shows the title', async () => {
+  it('tries the bundled box art, the libretro covers, and the screenshot, then shows the title', async () => {
     store('Golden Sun (Europe)')
     await open()
     expect(coverImage('Golden Sun (Europe)')!.getAttribute('src')).toBe('/boxart/golden-sun.webp')
+    failCover('Golden Sun (Europe)')
+    expect(coverImage('Golden Sun (Europe)')!.getAttribute('src')).toBe('https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Game_Boy_Advance/master/Named_Boxarts/Golden%20Sun%20(Europe).png')
     failCover('Golden Sun (Europe)')
     expect(coverImage('Golden Sun (Europe)')!.getAttribute('src')).toBe('https://thumbnails.libretro.com/Nintendo%20-%20Game%20Boy%20Advance/Named_Boxarts/Golden%20Sun%20(Europe).png')
     failCover('Golden Sun (Europe)')
@@ -123,6 +125,7 @@ describe('covers', () => {
   it('shows the title at once when a game without box art has no screenshot', async () => {
     store('Homebrew', { screenshot: '' })
     await open()
+    failCover('Homebrew')
     failCover('Homebrew')
     expect(coverImage('Homebrew')).toBeNull()
     expect(cover('Homebrew').textContent).toContain('Homebrew')

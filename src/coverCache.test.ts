@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { MAX_CACHED_COVERS, keepSeenCovers } from './coverCache'
-import { gbaBoxArtUrl } from './featuredGames'
+import { gbaBoxArtUrls } from './featuredGames'
+
+const mirrorUrl = (name: string) => gbaBoxArtUrls(name)[0]
+const siteUrl = (name: string) => gbaBoxArtUrls(name)[1]
 
 let stored: Map<string, unknown>
 let stop: () => void
+let mirrorStatus: number
 
 beforeEach(() => {
   stored = new Map()
@@ -14,8 +18,13 @@ beforeEach(() => {
     keys: async () => [...stored.keys()].map((url) => ({ url })),
   }
   vi.stubGlobal('caches', { open: async () => cache })
-  // What a page gets from a site without CORS headers: no readable status, for a picture or an error page.
-  vi.stubGlobal('fetch', vi.fn(async () => ({ type: 'opaque', status: 0, ok: false })))
+  mirrorStatus = 200
+  // Without CORS, a page cannot read the status, for a picture or an error page. Only the mirror allows it.
+  vi.stubGlobal('fetch', vi.fn(async (url: string, { mode }: RequestInit) => {
+    if (mode === 'no-cors') return { type: 'opaque', status: 0, ok: false }
+    if (url.startsWith('https://thumbnails.libretro.com/')) throw new TypeError('Failed to fetch')
+    return { type: 'cors', status: mirrorStatus, ok: mirrorStatus === 200 }
+  }))
   stop = keepSeenCovers()
 })
 
@@ -34,20 +43,28 @@ function image(src: string, event: 'load' | 'error') {
 
 const settle = () => new Promise((resolve) => setTimeout(resolve))
 
-it('keeps a libretro cover once it has been shown', async () => {
-  image(gbaBoxArtUrl('Homebrew (World)'), 'load')
-  await vi.waitFor(() => expect([...stored.keys()]).toEqual([gbaBoxArtUrl('Homebrew (World)')]))
+it.each([['the mirror', mirrorUrl, 'cors'], ['the libretro site', siteUrl, 'opaque']])('keeps a cover from %s once it has been shown', async (_, coverUrl, type) => {
+  image(coverUrl('Homebrew (World)'), 'load')
+  await vi.waitFor(() => expect([...stored]).toEqual([[coverUrl('Homebrew (World)'), expect.objectContaining({ type })]]))
+})
+
+it('does not keep an error page of the mirror', async () => {
+  mirrorStatus = 429
+  image(mirrorUrl('Limited'), 'load')
+  await settle()
+  expect(fetch).toHaveBeenCalled()
+  expect(stored.size).toBe(0)
 })
 
 it('does not keep a cover that failed to load', async () => {
-  image(gbaBoxArtUrl('Unknown'), 'error')
+  image(mirrorUrl('Unknown'), 'error')
   await settle()
   expect(stored.size).toBe(0)
 })
 
 it('drops a stored cover that turns out not to be a picture, so it is fetched again', async () => {
-  stored.set(gbaBoxArtUrl('Broken'), {})
-  image(gbaBoxArtUrl('Broken'), 'error')
+  stored.set(mirrorUrl('Broken'), {})
+  image(mirrorUrl('Broken'), 'error')
   await vi.waitFor(() => expect(stored.size).toBe(0))
 })
 
@@ -59,25 +76,25 @@ it('leaves other pictures alone', async () => {
 })
 
 it('does not download a cover it already has', async () => {
-  stored.set(gbaBoxArtUrl('Kept'), {})
-  image(gbaBoxArtUrl('Kept'), 'load')
+  stored.set(mirrorUrl('Kept'), {})
+  image(mirrorUrl('Kept'), 'load')
   await settle()
   expect(fetch).not.toHaveBeenCalled()
 })
 
 it('downloads a cover once when the page shows it twice, as with its reflection', async () => {
-  image(gbaBoxArtUrl('Twice'), 'load')
-  image(gbaBoxArtUrl('Twice'), 'load')
+  image(mirrorUrl('Twice'), 'load')
+  image(mirrorUrl('Twice'), 'load')
   await vi.waitFor(() => expect(stored.size).toBe(1))
   await settle()
   expect(fetch).toHaveBeenCalledTimes(1)
 })
 
 it('drops the oldest covers beyond the limit', async () => {
-  for (let index = 0; index < MAX_CACHED_COVERS; index += 1) stored.set(gbaBoxArtUrl(`Game ${index}`), {})
-  image(gbaBoxArtUrl('Newest'), 'load')
-  await vi.waitFor(() => expect(stored.has(gbaBoxArtUrl('Game 0'))).toBe(false))
+  for (let index = 0; index < MAX_CACHED_COVERS; index += 1) stored.set(mirrorUrl(`Game ${index}`), {})
+  image(mirrorUrl('Newest'), 'load')
+  await vi.waitFor(() => expect(stored.has(mirrorUrl('Game 0'))).toBe(false))
   expect(stored.size).toBe(MAX_CACHED_COVERS)
-  expect(stored.has(gbaBoxArtUrl('Game 1'))).toBe(true)
-  expect(stored.has(gbaBoxArtUrl('Newest'))).toBe(true)
+  expect(stored.has(mirrorUrl('Game 1'))).toBe(true)
+  expect(stored.has(mirrorUrl('Newest'))).toBe(true)
 })
