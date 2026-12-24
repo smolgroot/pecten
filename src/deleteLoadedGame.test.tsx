@@ -3,24 +3,17 @@ import { createRoot, type Root } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
+import { settle, stubBrowser, stubEmulator } from './appTestHelpers'
 import { hashRom, storeBackup, storeState } from './backupStorage'
 import { fakeIndexedDB } from './fakeIndexedDB'
-import type { PectenEmulator, PectenModule } from './wasmBridge'
-
-declare global {
-  var IS_REACT_ACT_ENVIRONMENT: boolean
-}
-globalThis.IS_REACT_ACT_ENVIRONMENT = true
+import type { PectenEmulator } from './wasmBridge'
 
 /** A cartridge with save memory that, like the core, must not be called once it is freed. */
 function fakeEmulator() {
   let data = new Uint8Array([0])
   let dirty = false
   let freed = false
-  const frame = () => new Uint8ClampedArray(240 * 160 * 4)
-  const emulator: PectenEmulator = {
-    step_frame: frame,
-    frame,
+  const emulator = stubEmulator({
     backup_type: () => 'SRAM',
     backup_data: () => data.slice(),
     load_backup: (stored) => { data = stored.slice() },
@@ -29,17 +22,7 @@ function fakeEmulator() {
       dirty = false
       return was
     },
-    set_pressed_keys: () => undefined,
-    set_local_time: () => undefined,
-    clock_offset: () => 0,
-    load_clock_offset: () => undefined,
-    take_clock_offset_dirty: () => false,
-    take_audio_samples: () => new Int16Array(),
-    audio_sample_rate: () => 32768,
-    save_state: () => new Uint8Array([1]),
-    load_state: () => undefined,
-    free: () => undefined,
-  }
+  })
   const guarded = Object.fromEntries(Object.entries(emulator).map(([name, method]) => [name, (...args: never[]) => {
     if (freed) callsAfterFree.push(name)
     if (name === 'free') freed = true
@@ -48,17 +31,12 @@ function fakeEmulator() {
   return { emulator: guarded, save: (byte: number) => { data = new Uint8Array([byte]); dirty = true }, isFreed: () => freed }
 }
 
-const core: Partial<PectenModule> = {
-  hello: () => 'ready',
-  inspect_rom: () => 'ROM',
-  create_emulator: () => {
-    const created = fakeEmulator()
-    launched.push(created)
-    return created.emulator
-  },
-}
-vi.mock('./wasmBridge', () => ({ loadPecten: async () => core }))
-vi.mock('./audio', () => ({ AudioOutput: { create: () => new Promise(() => undefined) }, resumeOnUserGesture: () => () => undefined }))
+vi.mock('./wasmBridge', async () => (await import('./appTestHelpers')).stubWasmBridge(() => {
+  const created = fakeEmulator()
+  launched.push(created)
+  return created.emulator
+}))
+vi.mock('./audio', async () => (await import('./appTestHelpers')).stubAudio())
 
 type Backup = { data: ArrayBuffer }
 let launched: ReturnType<typeof fakeEmulator>[]
@@ -73,7 +51,6 @@ let container: HTMLDivElement
 let root: Root
 let hashes: { played: string; other: string }
 
-const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)) })
 const game = () => launched[launched.length - 1]
 const storedSave = (romHash: string) => {
   const record = backups.get(romHash) as Backup | undefined
@@ -137,9 +114,7 @@ beforeEach(async () => {
   }
   // Cloned records hold the ArrayBuffer of Node, which jsdom hides behind its own.
   vi.stubGlobal('ArrayBuffer', structuredClone(new Uint8Array(1).buffer).constructor)
-  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }))
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+  stubBrowser()
   window.history.replaceState(null, '', '/library')
   container = document.body.appendChild(document.createElement('div'))
   root = createRoot(container)
