@@ -9,7 +9,7 @@ Pecten keeps two kinds of progress, and they are independent:
 | Slots | One per game | Three per game |
 | Works in other emulators | Yes, as a `.sav` file | No, the format is specific to Pecten |
 
-Both are tied to the ROM contents (its SHA-256 hash), not to the file name. Every library entry of the same ROM shares one save, and a different dump or revision of a game has its own.
+Both are tied to the ROM contents (its SHA-256 hash), not to the file name. Renaming the file changes nothing, and a different dump or revision of a game has its own.
 
 Open the **Saves** dialog from the button above the game.
 

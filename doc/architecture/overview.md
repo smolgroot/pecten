@@ -186,7 +186,7 @@ The app shell owns user experience: controls, canvas presentation, input handlin
 | `saveTracker.ts` | Decides when a running game's save and clock setting are stored |
 | `storedSave.ts`, `StoredSaveDialogs.tsx` | Loads the stored save at launch, and protects one that could not be loaded |
 | `localTime.ts` | Local time for the cartridge clock |
-| `backupStorage.ts`, `savedGames.ts` | IndexedDB storage for saves and states, and for the ROM library |
+| `backupStorage.ts`, `savedGames.ts` | IndexedDB storage for saves and states, and for the ROM library; both identify a ROM by the hash of its contents |
 | `CoverFlow.tsx`, `coverFlowMotion.ts`, `featuredGames.ts` | Home page cover flow |
 | `touchThemes.ts` | Touch-control colour themes (palettes in `App.css`) |
 | `InstallPrompt.tsx` | PWA install prompt |
