@@ -77,6 +77,17 @@ Tags group your games by genre, or in your own way, such as "To finish". A game 
 
 Tags work together with search, sort, and **Favorites**. If no game matches, **Show all games** clears the search and every filter.
 
+### Several games at once
+
+Click **Select** in the toolbar to delete or tag several games together. A click on a game then selects it instead of starting it.
+
+- **Select all** takes every game shown, and **Select none** clears the selection. A game that you hide with a search or a filter is no longer selected, so to pick every puzzle game, filter by that tag first.
+- **Add tag** adds one tag, suggested or your own, to every selected game. Their other tags stay.
+- **Delete** asks once for all of them, with the same choice about your [progress](#delete-a-game).
+- Click **Select** again to leave without changing anything.
+
+If some games cannot be changed, My Library lists them with the reason and keeps them selected, so that you can try again.
+
 ### Add several ROMs
 
 There are two ways to bring in a ROM:
