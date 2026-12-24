@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { addRomFiles, type AddRomsProgress } from './addRoms'
 import { hashRom } from './backupStorage'
-import { deleteSavedGame, eraseGameProgress, getSavedGames, isRomHash, markSavedGamePlayed, mergeSavedGames, saveGame, setSavedGameFavorite, updateSavedGameScreenshot, type SavedGame } from './savedGames'
+import { addSavedGameTag, deleteSavedGame, eraseGameProgress, getSavedGames, isRomHash, markSavedGamePlayed, mergeSavedGames, removeSavedGameTag, saveGame, setSavedGameFavorite, updateSavedGameScreenshot, type SavedGame } from './savedGames'
 import { loadPecten, type PectenModule } from './wasmBridge'
 
 /** The ROMs kept on this device, newest first, and every way to change them. Changes reject when the browser refuses them. */
 export type Library = {
   games: SavedGame[]
+  /** The entry with an id, which may be the one it had before duplicates were merged. */
+  find: (id: string) => SavedGame | undefined
   /** Adds a ROM that is being started, or updates its entry when the library already has it. */
   add: (game: { name: string; rom: Uint8Array; screenshot: string }) => Promise<void>
   /** Adds ROMs from files without starting them, one at a time. `adding` tells how it went. */
@@ -19,6 +21,8 @@ export type Library = {
   /** Deletes a game. When that fails, it stays in the library, even if its progress has been erased. */
   remove: (game: SavedGame, options: { eraseProgress: boolean }) => Promise<void>
   setFavorite: (id: string, favorite: boolean) => Promise<void>
+  addTag: (id: string, tag: string) => Promise<void>
+  removeTag: (id: string, tag: string) => Promise<void>
   /** Shows a gameplay frame as the picture of a ROM. */
   updateScreenshot: (romHash: string, screenshot: string) => Promise<void>
 }
@@ -60,6 +64,8 @@ export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoad
     }).catch((error: unknown) => console.warn('Could not merge duplicate library entries; trying again on the next visit', error))
     return () => { mounted = false }
   }, [])
+
+  const find = useCallback((id: string) => games.find((game) => game.id === currentId(id)), [games])
 
   const add = useCallback(async (game: { name: string; rom: Uint8Array; screenshot: string }) => {
     await saveGame(game)
@@ -103,6 +109,16 @@ export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoad
     await refresh()
   }, [refresh])
 
+  const addTag = useCallback(async (id: string, tag: string) => {
+    await addSavedGameTag(currentId(id), tag)
+    await refresh()
+  }, [refresh])
+
+  const removeTag = useCallback(async (id: string, tag: string) => {
+    await removeSavedGameTag(currentId(id), tag)
+    await refresh()
+  }, [refresh])
+
   const updateScreenshot = useCallback(async (romHash: string, screenshot: string) => {
     // Until then, the entry may not be stored under the hash of its ROM.
     await merging.current
@@ -110,5 +126,5 @@ export function useLibrary({ loadCore = loadPecten, withGameClosed = nothingLoad
     await refresh()
   }, [refresh])
 
-  return useMemo(() => ({ games, add, addFiles, adding, dismissAdding, markPlayed, remove, setFavorite, updateScreenshot }), [games, add, addFiles, adding, dismissAdding, markPlayed, remove, setFavorite, updateScreenshot])
+  return useMemo(() => ({ games, find, add, addFiles, adding, dismissAdding, markPlayed, remove, setFavorite, addTag, removeTag, updateScreenshot }), [games, find, add, addFiles, adding, dismissAdding, markPlayed, remove, setFavorite, addTag, removeTag, updateScreenshot])
 }
