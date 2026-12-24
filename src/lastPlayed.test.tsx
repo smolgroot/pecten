@@ -1,0 +1,75 @@
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { BrowserRouter } from 'react-router-dom'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import App from './App'
+import { fakeIndexedDB } from './fakeIndexedDB'
+import type { PectenEmulator, PectenModule } from './wasmBridge'
+
+declare global {
+  var IS_REACT_ACT_ENVIRONMENT: boolean
+}
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+const frame = () => new Uint8ClampedArray(240 * 160 * 4)
+const emulator: PectenEmulator = {
+  step_frame: frame,
+  frame,
+  backup_type: () => 'none',
+  backup_data: () => new Uint8Array(),
+  load_backup: () => undefined,
+  take_backup_dirty: () => false,
+  set_pressed_keys: () => undefined,
+  set_local_time: () => undefined,
+  clock_offset: () => 0,
+  load_clock_offset: () => undefined,
+  take_clock_offset_dirty: () => false,
+  take_audio_samples: () => new Int16Array(),
+  audio_sample_rate: () => 32768,
+  save_state: () => new Uint8Array([1]),
+  load_state: () => undefined,
+  free: () => undefined,
+}
+const core: Partial<PectenModule> = { hello: () => 'ready', inspect_rom: () => 'ROM', create_emulator: () => emulator }
+vi.mock('./wasmBridge', () => ({ loadPecten: async () => core }))
+vi.mock('./audio', () => ({ AudioOutput: { create: () => new Promise(() => undefined) }, resumeOnUserGesture: () => () => undefined }))
+
+let games: Map<string, { name: string; playedAt: number }>
+let container: HTMLDivElement
+let root: Root
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)) })
+
+beforeEach(() => {
+  localStorage.clear()
+  const entry = (id: string, name: string, playedAt: number, byte: number) => [id, { id, name, playedAt, screenshot: '', rom: new Uint8Array([byte]).buffer }] as const
+  games = new Map([entry('1', 'Long ago', 1000, 1), entry('2', 'Recent', 2000, 2)])
+  vi.stubGlobal('indexedDB', fakeIndexedDB({ 'gba-wasm-library/games': games }))
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }))
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+  container = document.body.appendChild(document.createElement('div'))
+  root = createRoot(container)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  container.remove()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+it.each([
+  ['the library', '/saved-games', () => container.querySelector<HTMLElement>('[aria-label="Play Long ago"]')],
+  ['the home page', '/', () => [...container.querySelectorAll('button')].find((button) => button.querySelector('strong')?.textContent === 'Long ago')],
+])('starting a game from %s updates when it was last played', async (_place, path, button) => {
+  window.history.replaceState(null, '', path)
+  await act(async () => root.render(<BrowserRouter><App /></BrowserRouter>))
+  await settle()
+  const before = Date.now()
+  await act(async () => button()!.click())
+  await settle()
+
+  const playedAt = Object.fromEntries([...games.values()].map((game) => [game.name, game.playedAt]))
+  expect(playedAt['Long ago']).toBeGreaterThanOrEqual(before)
+  expect(playedAt.Recent).toBe(2000)
+})

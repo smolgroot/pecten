@@ -21,8 +21,8 @@ export function LibraryPage({ library, onPlay, onError }: { library: Library; on
   const [filter, setFilter] = useState<LibraryFilter>('all')
   const [sort, setSort] = useState<LibrarySort>('recent')
   const [pendingRemoval, setPendingRemoval] = useState<SavedGame | null>(null)
-  // Read once per mount: the library is not open while a game runs.
-  const [playTimes] = useState(getAllPlayTimes)
+  // Read on every render: merging duplicates moves play time while the page is open.
+  const playTimes = getAllPlayTimes()
   const favoriteCount = games.filter((game) => game.favorite).length
   const visible = arrangeLibrary(games, { query, filter, sort }, playTimes)
   const toggleFavorite = (game: SavedGame) => {

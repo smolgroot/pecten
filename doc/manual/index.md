@@ -28,7 +28,9 @@ Scroll the covers by dragging, swiping, using the horizontal scroll wheel or tra
 
 ## Your library
 
-**Saved games** in the header opens the library: every ROM you have loaded, with a screenshot and the last time you played it. Click a game's picture to play it.
+**Saved games** in the header opens the library: every ROM you have loaded, with a screenshot and the last time you started it. Click a game's picture to play it.
+
+Each ROM has one entry, recognized by its contents. Loading it again, even from a file with another name, updates the entry and its name and keeps its favorite and play time. Duplicates from earlier versions of Pecten are merged when you next open it, under the name you played last.
 
 ![The Saved games library](./images/library-desktop.webp)
 
@@ -56,10 +58,10 @@ If you dismiss the prompt, it is not offered again for 14 days. It never appears
 
 | Data | Stored in | Shared between |
 | --- | --- | --- |
-| ROM library | IndexedDB `gba-wasm-library` | nothing; one browser on one device |
-| Game saves and save states | IndexedDB `gba-wasm-saves` | every library entry of the same ROM |
+| ROM library, one entry per ROM | IndexedDB `gba-wasm-library` | nothing; one browser on one device |
+| Game saves and save states | IndexedDB `gba-wasm-saves` | every file with the same ROM contents |
 | Settings | `localStorage` | every game |
-| Play time | `localStorage` | every library entry of the same game name |
+| Play time | `localStorage` | ROMs with the same name in the library |
 
 Clearing the site data in your browser deletes all of it. Use **Download .sav** to keep a copy of important saves ([Saved Games](./saves.md#export-a-save)).
 

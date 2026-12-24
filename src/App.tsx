@@ -224,7 +224,7 @@ function App() {
   const { pathname } = useLocation()
   const [activeGame, setActiveGame] = useState<ActiveGame | null>(null)
   const library = useLibrary()
-  const { games: savedGames, add: addToLibrary, updateScreenshot } = library
+  const { games: savedGames, add: addToLibrary, markPlayed, updateScreenshot } = library
   const [appStatus, setAppStatus] = useState('Initializing WebAssembly')
   const [romLoadLog, setRomLoadLog] = useState<string | null>(null)
   const [launchQuestion, setLaunchQuestion] = useState<LaunchQuestion | null>(null)
@@ -400,6 +400,7 @@ function App() {
   async function resumeGame(game: SavedGame) {
     try {
       await executeRom(new Uint8Array(game.rom), game.name, { resume: true })
+      void markPlayed(game).catch((error: unknown) => console.warn('Could not update when the game was last played', error))
       navigate('/play')
     } catch (error) {
       setAppStatus(error instanceof Error ? error.message : 'Could not resume this game')
@@ -407,8 +408,8 @@ function App() {
   }
 
   /** Shows a gameplay frame in the library; a failed update never affects the save itself. */
-  const updateLibraryScreenshot = useCallback((name: string, screenshot: string) => {
-    void updateScreenshot(name, screenshot)
+  const updateLibraryScreenshot = useCallback((romHash: string, screenshot: string) => {
+    void updateScreenshot(romHash, screenshot)
       .catch((error: unknown) => console.warn('Could not update the library screenshot', error))
   }, [updateScreenshot])
 
@@ -497,7 +498,7 @@ function HomePage({ savedGames, onLoad, onResume, onQuickStart }: { savedGames: 
   )
 }
 
-function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLoad, onRuntimeError, saveTrackerRef, onImportSave, onSnapshot }: { game: ActiveGame | null; status: string; errorLog: string | null; settings: EmulatorSettings; onSettingsChange: (settings: EmulatorSettings) => void; onLoad: () => void; onRuntimeError: (status: string) => void; saveTrackerRef: SaveTrackerRef; onImportSave: (game: ActiveGame, fileName: string, data: Uint8Array) => Promise<void>; onSnapshot: (name: string, screenshot: string) => void }) {
+function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLoad, onRuntimeError, saveTrackerRef, onImportSave, onSnapshot }: { game: ActiveGame | null; status: string; errorLog: string | null; settings: EmulatorSettings; onSettingsChange: (settings: EmulatorSettings) => void; onLoad: () => void; onRuntimeError: (status: string) => void; saveTrackerRef: SaveTrackerRef; onImportSave: (game: ActiveGame, fileName: string, data: Uint8Array) => Promise<void>; onSnapshot: (romHash: string, screenshot: string) => void }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const rendererRef = useRef<ScreenRenderer | null>(null)
   // The frame loop reads the ref, so pausing does not restart (and repaint) the loop.
@@ -556,7 +557,7 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
       const data = game.emulator.save_state()
       const screenshot = canvasRef.current ? fileToImage(game.emulator.frame()) : ''
       await storeState(game.romHash, slot, data, screenshot)
-      if (screenshot) onSnapshot(game.name, screenshot)
+      if (screenshot) onSnapshot(game.romHash, screenshot)
       await refreshStates()
       showToast(`State saved to slot ${slot}`)
     } catch (error) {
@@ -697,7 +698,7 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
       // The canvas is gone once the page has unmounted; the snapshot does not need a screenshot.
       const screenshot = canvasRef.current ? fileToImage(game.emulator.frame()) : ''
       void storeState(game.romHash, SUSPEND_SLOT, data, screenshot).then(() => {
-        if (screenshot) onSnapshot(game.name, screenshot)
+        if (screenshot) onSnapshot(game.romHash, screenshot)
       }).catch((error: unknown) => console.warn('Could not store where play stopped', error))
     }
     const onVisibilityChange = () => {
@@ -877,7 +878,7 @@ function EmulatorPage({ game, status, errorLog, settings, onSettingsChange, onLo
       void game.saves.store(changes).then((stored) => {
         if (!stored) return
         showToast(changes.data ? 'Game saved' : 'Clock setting saved')
-        if (screenshot) onSnapshot(game.name, screenshot)
+        if (screenshot) onSnapshot(game.romHash, screenshot)
       }).catch((error: unknown) => {
         showToast(`Could not store save data: ${describeError(error).message}`, 'error')
         onRuntimeError(`Could not store save data: ${describeError(error).message}`)

@@ -1,6 +1,6 @@
 // Play time lives in localStorage, not IndexedDB: it is tiny, and a synchronous write survives
 // the tab closing, which an asynchronous IndexedDB write may not.
-// Keyed by game name like the library pictures, so every library entry of a game shares one total.
+// Keyed by game name, so ROMs with the same name share one total.
 const PLAY_TIME_STORAGE_KEY = 'pecten.playTime'
 
 function readAll(): Record<string, number> {
@@ -37,6 +37,19 @@ export function addPlayTime(name: string, milliseconds: number): number {
     console.warn('Could not store play time', error)
   }
   return times[name]
+}
+
+/** Adds the time under each old name to its new name, in one write. Throws when the browser refuses it. */
+export function movePlayTimes(renames: Map<string, string>) {
+  const times = readAll()
+  let moved = false
+  for (const [from, to] of renames) {
+    if (from === to || times[from] === undefined) continue
+    times[to] = (times[to] ?? 0) + times[from]
+    delete times[from]
+    moved = true
+  }
+  if (moved) localStorage.setItem(PLAY_TIME_STORAGE_KEY, JSON.stringify(times))
 }
 
 /** "Not played yet", "< 1 min", "42 min", "3 h 05 min". */
