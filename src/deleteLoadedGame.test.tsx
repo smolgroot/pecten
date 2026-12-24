@@ -265,3 +265,33 @@ it('keeps the game when erasing fails, and starts it again without what was disc
   await openLibrary()
   expect(storedSave(hashes.played)).toEqual([5])
 })
+
+it('erases a game that the player goes back to while its ROM is still being identified', async () => {
+  // An entry that could not be merged yet has to be hashed first.
+  const entry = games.get(hashes.played) as object
+  games.delete(hashes.played)
+  await play('Other')
+  await openLibrary()
+  games.set('old', { ...entry, id: 'old' })
+  await click(() => container.querySelector<HTMLElement>('[aria-label="Add to favorites: Other"]'))
+  await play()
+  await openLibrary()
+  const digest = crypto.subtle.digest.bind(crypto.subtle)
+  let release = () => {}
+  vi.spyOn(crypto.subtle, 'digest').mockImplementationOnce(async (algorithm, data) => {
+    await new Promise<void>((resolve) => { release = resolve })
+    return digest(algorithm, data)
+  })
+  await deleteGame({ erase: true })
+  await click(() => container.querySelector<HTMLElement>('.header-load'))
+  expect(container.querySelector('canvas')).not.toBeNull()
+  game().save(7)
+  release()
+  await settle()
+  await settle()
+  await expectClosed()
+  expect([...games.keys()]).toEqual([hashes.other])
+  expect(storedSave(hashes.played)).toBeUndefined()
+  expect([...states.keys()].filter((id) => id.startsWith(hashes.played))).toEqual([])
+  expect(localStorage.getItem('pecten.playTime') ?? '{}').not.toContain('Played')
+})
