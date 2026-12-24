@@ -4,19 +4,36 @@
 use super::*;
 use crate::memory::{AccessKind, AccessWidth};
 
-/// The opcode fetches an instruction still has to be charged for when it ends.
+/// The opcode fetches charged when an instruction ends, besides the one that runs with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CodeFetches {
-    /// One fetch that continues the burst of the previous one.
+    /// None: the next fetch continues the burst.
     Sequential,
-    /// One fetch after a data access or an internal cycle. The ARM7TDMI marks some of these as
-    /// sequential, but on the cartridge bus the burst has ended (GBATEK, "Prefetch Disable Bug").
+    /// The next fetch follows a data access or an internal cycle. The ARM7TDMI marks some of
+    /// these as sequential, but on the cartridge bus the burst has ended (GBATEK, "Prefetch
+    /// Disable Bug"). The next instruction pays for a sequential fetch, so this one pays the
+    /// difference.
     NonSequential,
-    /// One sequential fetch that is thrown away, then two that refill the pipeline at the new
-    /// program counter.
+    /// Two that refill the pipeline at the new program counter.
     Refill,
     /// None: the cost of a BIOS service covers everything.
     BiosService,
+}
+
+/// Cycles of an opcode fetch in the given state.
+#[inline(always)]
+fn fetch_cycles(memory: &MemoryMap, address: u32, thumb: bool, kind: AccessKind) -> u32 {
+    if thumb {
+        memory.access_cycles(address & !1, AccessWidth::Halfword, kind)
+    } else {
+        memory.access_cycles(address & !3, AccessWidth::Word, kind)
+    }
+}
+
+/// Bytes between two opcodes.
+#[inline(always)]
+fn opcode_size(thumb: bool) -> u32 {
+    if thumb { 2 } else { 4 }
 }
 
 impl ThumbCpu {
@@ -49,35 +66,43 @@ impl ThumbCpu {
         self.code_fetches = CodeFetches::BiosService;
     }
 
-    /// Charges the opcode fetches of the instruction at `address`, which ran in Thumb state if
-    /// `thumb`. Runs after the instruction, since a non-sequential fetch follows its data accesses.
+    /// Starts the cycle count of the instruction at `address` with the opcode fetch that runs
+    /// along with it: the pipeline is two instructions ahead of the one that executes. Runs before
+    /// the instruction, whose stores can change the cost of later accesses.
     #[inline(always)]
-    pub(super) fn charge_code_fetches(&mut self, memory: &MemoryMap, address: u32, thumb: bool) {
+    pub(super) fn begin_instruction(&mut self, memory: &MemoryMap, address: u32, thumb: bool) {
+        let prefetch = address.wrapping_add(2 * opcode_size(thumb));
+        self.cycles = fetch_cycles(memory, prefetch, thumb, AccessKind::Sequential);
+        self.code_fetches = CodeFetches::Sequential;
+    }
+
+    /// Charges what the instruction at `address`, which ran in Thumb state if `thumb`, adds to the
+    /// opcode fetches after it.
+    #[inline(always)]
+    pub(super) fn end_instruction(&mut self, memory: &MemoryMap, address: u32, thumb: bool) {
         use AccessKind::{NonSequential, Sequential};
 
-        let fetch = |address: u32, thumb: bool, kind| {
-            if thumb {
-                memory.access_cycles(address & !1, AccessWidth::Halfword, kind)
-            } else {
-                memory.access_cycles(address & !3, AccessWidth::Word, kind)
+        match self.code_fetches {
+            CodeFetches::Sequential | CodeFetches::BiosService => {}
+            CodeFetches::NonSequential => {
+                // Both kinds cost the same where a 128 KiB block starts, so that fetch is not
+                // charged twice. `WAITCNT` can make a first access faster than a second one; the
+                // lower bound keeps time moving forward.
+                let next = address.wrapping_add(3 * opcode_size(thumb));
+                let cycles = self.cycles + fetch_cycles(memory, next, thumb, NonSequential);
+                self.cycles = cycles
+                    .saturating_sub(fetch_cycles(memory, next, thumb, Sequential))
+                    .max(1);
             }
-        };
-        // The pipeline is two instructions ahead of the one that executes.
-        let prefetch = address.wrapping_add(if thumb { 4 } else { 8 });
-        self.cycles += match self.code_fetches {
-            CodeFetches::Sequential => fetch(prefetch, thumb, Sequential),
-            CodeFetches::NonSequential => fetch(prefetch, thumb, NonSequential),
             CodeFetches::Refill => {
                 // The state may have changed with the program counter (BX, exception return).
                 let target = self.registers[15];
-                let thumb_target = self.is_thumb();
-                let next = target.wrapping_add(if thumb_target { 2 } else { 4 });
-                fetch(prefetch, thumb, Sequential)
-                    + fetch(target, thumb_target, NonSequential)
-                    + fetch(next, thumb_target, Sequential)
+                let thumb = self.is_thumb();
+                let next = target.wrapping_add(opcode_size(thumb));
+                self.cycles += fetch_cycles(memory, target, thumb, NonSequential)
+                    + fetch_cycles(memory, next, thumb, Sequential);
             }
-            CodeFetches::BiosService => 0,
-        };
+        }
     }
 
     /// Writes the program counter, aligned for the current state. Every write to it by an
@@ -170,6 +195,7 @@ impl ThumbCpu {
 #[cfg(test)]
 mod tests {
     use crate::cpu::*;
+    use crate::memory::WAITCNT_ADDR;
 
     const CODE: u32 = 0x0300_0100;
     const TARGET: u32 = 0x0300_0200;
@@ -516,6 +542,446 @@ mod tests {
             );
             // The refill is in internal work RAM.
             assert_eq!(arm_step(0xE12F_FF17, 0), arm + 2, "BX at {code:#010X}");
+        }
+    }
+
+    /// A machine about to run `code`, which may be in cartridge ROM. The registers are those of
+    /// `step_in_iwram`, except that r1 and SP hold `data` and r7 and LR hold `target`.
+    fn machine(
+        state: ExecutionState,
+        waitcnt: u16,
+        code: u32,
+        opcodes: &[u32],
+        data: u32,
+        target: u32,
+    ) -> (ThumbCpu, MemoryMap) {
+        let bytes: Vec<u8> = opcodes
+            .iter()
+            .flat_map(|&opcode| match state {
+                ExecutionState::Arm => opcode.to_le_bytes().to_vec(),
+                ExecutionState::Thumb => (opcode as u16).to_le_bytes().to_vec(),
+            })
+            .collect();
+        let mut memory = MemoryMap::new();
+        let mut rom = vec![0; 0x6_0000];
+        if code >= ROM_BASE {
+            let offset = (code & 0x01FF_FFFF) as usize;
+            rom[offset..offset + bytes.len()].copy_from_slice(&bytes);
+        } else {
+            for (address, &byte) in (code..).zip(&bytes) {
+                memory.write_u8(address, byte);
+            }
+        }
+        memory.load_cartridge(&rom);
+        memory.write_u16(WAITCNT_ADDR, waitcnt);
+        memory.write_u32(DATA, target);
+        let mut cpu = ThumbCpu::boot_hle();
+        if state == ExecutionState::Thumb {
+            cpu.cpsr |= CPSR_THUMB;
+        }
+        cpu.registers[..9].copy_from_slice(&[
+            0,
+            data,
+            0x12,
+            0x1234,
+            0x12_3456,
+            0x1234_5678,
+            0xFFFF_FF80,
+            target,
+            0,
+        ]);
+        cpu.registers[13] = data;
+        cpu.registers[14] = target;
+        cpu.registers[15] = code;
+        (cpu, memory)
+    }
+
+    /// Cycles of each of `opcodes`, stepped in order.
+    fn step_all(
+        state: ExecutionState,
+        waitcnt: u16,
+        code: u32,
+        opcodes: &[u32],
+        data: u32,
+        target: u32,
+    ) -> Vec<u32> {
+        let (mut cpu, mut memory) = machine(state, waitcnt, code, opcodes, data, target);
+        opcodes
+            .iter()
+            .map(|_| cpu.step_with_cycles(&mut memory).unwrap())
+            .collect()
+    }
+
+    /// Cycles of one instruction in internal work RAM that accesses `data`.
+    fn data_step(waitcnt: u16, opcode: u32, data: u32) -> u32 {
+        step_all(ExecutionState::Arm, waitcnt, CODE, &[opcode], data, TARGET)[0]
+    }
+
+    const NOP: u32 = 0xE1A0_0000; // MOV r0, r0
+    const THUMB_NOP: u32 = 0x46C0; // MOV r8, r8
+
+    /// GBATEK, "GBA System Control": wait states of the first access for each 2-bit setting.
+    const FIRST_WAITS: [u32; 4] = [4, 3, 2, 8];
+    /// Windows with the position of their 3-bit field and the wait states of the second access.
+    const ROM_WINDOWS: [(u32, u32, [u32; 2]); 3] = [
+        (0x0800_0000, 2, [2, 1]),
+        (0x0A00_0000, 5, [4, 1]),
+        (0x0C00_0000, 8, [8, 1]),
+    ];
+
+    #[test]
+    fn each_rom_window_follows_its_own_waitcnt_setting() {
+        for (window, shift, second_waits) in ROM_WINDOWS {
+            for first in 0..4 {
+                for second in 0..2 {
+                    let field = (first | second << 2) << shift;
+                    let n = 1 + FIRST_WAITS[first as usize];
+                    let s = 1 + second_waits[second as usize];
+                    // The other bits, except the read-only one, must not matter.
+                    for waitcnt in [field, field | (!(7 << shift) & 0x7FFF)] {
+                        for data in [window + 0x100, window + 0x0100_0100] {
+                            let context = format!("{data:#010X}, WAITCNT {waitcnt:#06X}");
+                            let step = |opcode| data_step(waitcnt as u16, opcode, data);
+                            assert_eq!(step(0xE5D1_0000), 2 + n, "LDRB {context}");
+                            assert_eq!(step(0xE1D1_00B0), 2 + n, "LDRH {context}");
+                            assert_eq!(step(0xE591_0000), 2 + n + s, "LDR {context}");
+                            assert_eq!(step(0xE1C1_00B0), 1 + n, "STRH {context}");
+                            assert_eq!(step(0xE581_0000), 1 + n + s, "STR {context}");
+                            // LDMIA r1, {r0, r2-r4}: 8 halfwords in one burst.
+                            assert_eq!(step(0xE891_001D), 2 + n + 7 * s, "LDM {context}");
+                            // SWP r0, r2, [r1]: two bursts.
+                            assert_eq!(step(0xE101_0092), 2 + 2 * (n + s), "SWP {context}");
+
+                            // Fetches: BX to ARM and to Thumb code in the window.
+                            let bx = |target| {
+                                let state = ExecutionState::Arm;
+                                step_all(state, waitcnt as u16, CODE, &[0xE12F_FF17], 0, target)[0]
+                            };
+                            assert_eq!(bx(data), 1 + n + 3 * s, "BX to ARM {context}");
+                            assert_eq!(bx(data | 1), 1 + n + s, "BX to Thumb {context}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// GBATEK gives a cost for byte accesses only. That a wide access takes the same is an
+    /// assumption: the 8-bit bus transfers one byte whatever the width.
+    #[test]
+    fn save_memory_follows_its_waitcnt_setting() {
+        for (setting, waits) in (0u16..).zip(FIRST_WAITS) {
+            for waitcnt in [setting, setting | 0x7FFC] {
+                for data in [0x0E00_0000, 0x0E00_0100, 0x0F00_0100] {
+                    let step = |opcode| data_step(waitcnt, opcode, data);
+                    let context = format!("{data:#010X}, WAITCNT {waitcnt:#06X}");
+                    for load in [0xE5D1_0000, 0xE1D1_00B0, 0xE591_0000] {
+                        assert_eq!(step(load), 2 + 1 + waits, "{load:#010X} {context}");
+                    }
+                    for store in [0xE5C1_0000, 0xE1C1_00B0, 0xE581_0000] {
+                        assert_eq!(step(store), 1 + 1 + waits, "{store:#010X} {context}");
+                    }
+                    // A block transfer has no cheaper sequential accesses.
+                    assert_eq!(step(0xE891_001D), 2 + 4 * (1 + waits), "LDM {context}");
+                }
+            }
+        }
+    }
+
+    /// Steps `opcode` in the first ROM window with branch targets there too, and data in internal
+    /// work RAM. Cases count sequential and non-sequential fetches, then data and internal cycles.
+    fn check_in_rom(state: ExecutionState, cases: &[(&str, u32, Sni)]) {
+        const ROM_CODE: u32 = 0x0800_0100;
+        const ROM_TARGET: u32 = 0x0800_0200;
+        // WAITCNT with the cycles of a first and a second halfword (GBATEK).
+        for (waitcnt, n, s) in [(0x0000, 5, 3), (0x0010, 5, 2), (0x0018, 3, 2), (0x000C, 9, 3)] {
+            let (n, s) = match state {
+                ExecutionState::Arm => (n + s, 2 * s),
+                ExecutionState::Thumb => (n, s),
+            };
+            for &(name, opcode, [sequential, non_sequential, other]) in cases {
+                // BX stays in the same state.
+                let thumb_bit = u32::from(state == ExecutionState::Thumb);
+                assert_eq!(
+                    step_all(state, waitcnt, ROM_CODE, &[opcode], DATA, ROM_TARGET | thumb_bit)[0],
+                    sequential * s + non_sequential * n + other,
+                    "{state:?} {name}, WAITCNT {waitcnt:#06X}"
+                );
+            }
+        }
+    }
+
+    // Expected fetches: ARM7TDMI data sheet, "Instruction Cycle Operations", with the fetch after
+    // a data access or internal cycle non-sequential (GBATEK, "Prefetch Disable Bug").
+
+    #[test]
+    fn arm_code_in_rom_breaks_its_burst_after_data_and_internal_cycles() {
+        check_in_rom(
+            ExecutionState::Arm,
+            &[
+                ("MOV r0, #1", 0xE3A0_0001, [1, 0, 0]),
+                ("LDREQ, not taken", 0x0591_0000, [1, 0, 0]),
+                ("ADD r0, r0, r2, LSL r2", 0xE080_0212, [0, 1, 1]),
+                ("MUL, m = 2", 0xE000_0392, [0, 1, 2]),
+                ("MLA, m = 2", 0xE020_4392, [0, 1, 3]),
+                ("UMULL, m = 2", 0xE080_7392, [0, 1, 3]),
+                ("SMLAL, m = 2", 0xE0E0_7392, [0, 1, 4]),
+                ("LDR", 0xE591_0000, [0, 1, 2]),
+                ("LDRB", 0xE5D1_0000, [0, 1, 2]),
+                ("LDRH", 0xE1D1_00B0, [0, 1, 2]),
+                ("LDRSB", 0xE1D1_00D0, [0, 1, 2]),
+                ("STR", 0xE581_0000, [0, 1, 1]),
+                ("STRB", 0xE5C1_0000, [0, 1, 1]),
+                ("STRH", 0xE1C1_00B0, [0, 1, 1]),
+                ("LDMIA r1, {r0, r2-r4}", 0xE891_001D, [0, 1, 5]),
+                ("STMIA r1, {r0, r2-r4}", 0xE881_001D, [0, 1, 4]),
+                ("SWP", 0xE101_0092, [0, 1, 3]),
+                ("SWPB", 0xE141_0092, [0, 1, 3]),
+                ("B", 0xEA00_0000, [2, 1, 0]),
+                ("BL", 0xEB00_0000, [2, 1, 0]),
+                ("BX r7", 0xE12F_FF17, [2, 1, 0]),
+                ("MOV pc, r7", 0xE1A0_F007, [2, 1, 0]),
+                ("MOV pc, r7, LSL r8", 0xE1A0_F817, [2, 1, 1]),
+                ("LDR pc, [r1]", 0xE591_F000, [2, 1, 2]),
+                ("LDMIA r1, {pc}", 0xE891_8000, [2, 1, 2]),
+            ],
+        );
+    }
+
+    #[test]
+    fn thumb_code_in_rom_breaks_its_burst_after_data_and_internal_cycles() {
+        check_in_rom(
+            ExecutionState::Thumb,
+            &[
+                ("MOV r0, #1", 0x2001, [1, 0, 0]),
+                ("LSL r0, r2, #1", 0x0050, [1, 0, 0]),
+                ("BEQ, not taken", 0xD000, [1, 0, 0]),
+                ("BL, first half", 0xF000, [1, 0, 0]),
+                ("LSL r0, r2", 0x4090, [0, 1, 1]),
+                ("MUL r3, r2, m = 2", 0x4353, [0, 1, 2]),
+                ("LDR r0, [r1]", 0x6808, [0, 1, 2]),
+                ("LDRB r0, [r1]", 0x7808, [0, 1, 2]),
+                ("LDRH r0, [r1]", 0x8808, [0, 1, 2]),
+                ("LDSH r4, [r1, r0]", 0x5E0C, [0, 1, 2]),
+                ("LDR r0, [sp]", 0x9800, [0, 1, 2]),
+                ("STR r0, [r1]", 0x6008, [0, 1, 1]),
+                ("STRB r0, [r1]", 0x7008, [0, 1, 1]),
+                ("STRH r0, [r1]", 0x8008, [0, 1, 1]),
+                ("PUSH {r0, r2, lr}", 0xB505, [0, 1, 3]),
+                ("POP {r0, r2}", 0xBC05, [0, 1, 3]),
+                ("LDMIA r1!, {r0, r2, r3}", 0xC90D, [0, 1, 4]),
+                ("STMIA r1!, {r0, r2, r3}", 0xC10D, [0, 1, 3]),
+                ("BNE, taken", 0xD100, [2, 1, 0]),
+                ("B", 0xE000, [2, 1, 0]),
+                ("BL, second half", 0xF800, [2, 1, 0]),
+                ("BX r7", 0x4738, [2, 1, 0]),
+                ("MOV pc, r7", 0x46BF, [2, 1, 0]),
+                ("POP {pc}", 0xBD00, [2, 1, 2]),
+            ],
+        );
+    }
+
+    #[test]
+    fn data_in_rom_costs_a_burst_of_its_own() {
+        const ROM_CODE: u32 = 0x0800_0100;
+        const ROM_DATA: u32 = 0x0800_0300;
+        // At reset a halfword takes 5 cycles, or 3 in a burst. Data, internal cycle, next fetch.
+        let arm = |opcode| step_all(ExecutionState::Arm, 0, ROM_CODE, &[opcode], ROM_DATA, 0)[0];
+        assert_eq!(arm(0xE1D1_00B0), 5 + 1 + 8, "LDRH");
+        assert_eq!(arm(0xE591_0000), 8 + 1 + 8, "LDR");
+        assert_eq!(arm(0xE891_001D), 8 + 3 * 6 + 1 + 8, "LDM of 4");
+        let literal = step_all(ExecutionState::Thumb, 0, ROM_CODE, &[0x4800], 0, 0);
+        assert_eq!(literal, [8 + 1 + 5], "LDR r0, [pc, #0]");
+    }
+
+    /// GBATEK, "GBA System Control": the first access of each 128 KiB block is non-sequential.
+    /// The cost at reset: 5 and 3 cycles in the first window, 5 and 5 in the second, 5 and 9 in
+    /// the third, where the exception is faster.
+    #[test]
+    fn a_fetch_that_starts_a_128k_block_is_non_sequential() {
+        for (window, n, s) in [
+            (0x0800_0000, 5, 3),
+            (0x0A00_0000, 5, 5),
+            (0x0C00_0000, 5, 9),
+        ] {
+            for block in [window + 0x2_0000, window + 0x4_0000] {
+                // Thumb fetches 4 bytes ahead, so the third instruction meets the block.
+                let thumb = step_all(
+                    ExecutionState::Thumb,
+                    0,
+                    block - 8,
+                    &[THUMB_NOP; 6],
+                    0,
+                    0,
+                );
+                assert_eq!(thumb, [s, s, n, s, s, s], "Thumb before {block:#010X}");
+                // ARM fetches 8 bytes ahead, so the third one does too.
+                let arm = step_all(ExecutionState::Arm, 0, block - 16, &[NOP; 6], 0, 0);
+                let (n, s) = (n + s, 2 * s);
+                assert_eq!(arm, [s, s, n, s, s, s], "ARM before {block:#010X}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_broken_burst_at_a_128k_block_is_not_charged_twice() {
+        const BLOCK: u32 = 0x0802_0000;
+        const STRH: u32 = 0x8008; // STRH r0, [r1]
+        const LDR: u32 = 0xE591_0000; // LDR r0, [r1]
+        let thumb = |code, opcodes: &[u32]| -> u32 {
+            step_all(ExecutionState::Thumb, 0, code, opcodes, DATA, 0)
+                .iter()
+                .sum()
+        };
+        // On the bus: the fetch 4 bytes ahead, the store, then the fetch 6 bytes ahead, which is
+        // non-sequential, then the NOPs' other fetches.
+        assert_eq!(thumb(0x0800_0100, &[STRH, THUMB_NOP]), 3 + 1 + 5);
+        assert_eq!(thumb(BLOCK - 4, &[STRH, THUMB_NOP]), 5 + 1 + 5);
+        assert_eq!(thumb(BLOCK - 6, &[STRH, THUMB_NOP]), 3 + 1 + 5);
+        assert_eq!(
+            thumb(BLOCK - 8, &[STRH, THUMB_NOP, THUMB_NOP]),
+            3 + 1 + 5 + 5
+        );
+
+        let arm = |code| -> u32 {
+            step_all(ExecutionState::Arm, 0, code, &[LDR, NOP], DATA, 0)
+                .iter()
+                .sum()
+        };
+        assert_eq!(arm(0x0800_0100), 6 + 2 + 8);
+        assert_eq!(arm(BLOCK - 8), 8 + 2 + 8);
+        assert_eq!(arm(BLOCK - 12), 6 + 2 + 8);
+    }
+
+    #[test]
+    fn a_branch_near_a_128k_block_pays_for_the_block() {
+        const BLOCK: u32 = 0x0802_0000;
+        let bx = |code, target| step_all(ExecutionState::Arm, 0, code, &[0xE12F_FF17], 0, target)[0];
+        assert_eq!(bx(CODE, BLOCK), 1 + 8 + 6);
+        assert_eq!(bx(CODE, BLOCK - 4), 1 + 8 + 8);
+        assert_eq!(bx(CODE, BLOCK | 1), 1 + 5 + 3);
+        assert_eq!(bx(CODE, (BLOCK - 2) | 1), 1 + 5 + 5);
+        // The fetch that the branch throws away starts the block.
+        assert_eq!(bx(BLOCK - 8, 0x0800_0200), 8 + 8 + 6);
+    }
+
+    #[test]
+    fn a_block_transfer_restarts_its_burst_at_a_128k_block() {
+        const BLOCK: u32 = 0x0802_0000;
+        let ldm = |data| data_step(0, 0xE891_001D, data); // LDMIA r1, {r0, r2-r4}
+        assert_eq!(ldm(BLOCK - 16), 2 + 8 + 6 + 6 + 6);
+        assert_eq!(ldm(BLOCK - 12), 2 + 8 + 6 + 6 + 8);
+        assert_eq!(ldm(BLOCK - 8), 2 + 8 + 6 + 8 + 6);
+        assert_eq!(ldm(BLOCK), 2 + 8 + 6 + 6 + 6);
+        // A word starts the block with its first halfword only.
+        assert_eq!(data_step(0, 0xE591_0000, BLOCK), 2 + 8);
+        assert_eq!(data_step(0, 0xE591_0000, BLOCK - 4), 2 + 8);
+    }
+
+    /// Third window, first access faster than the second (5 or 4 against 9 cycles): a store whose
+    /// fetches start a block would come to less than nothing without a lower bound.
+    #[test]
+    fn a_step_never_takes_less_than_a_cycle() {
+        for waitcnt in [0x0000, 0x0100, 0x0200] {
+            for (code, opcode) in [(0x0C01_FFFC, 0x8008), (0x0C01_FFFC, 0x8808)] {
+                let state = ExecutionState::Thumb;
+                assert!(step_all(state, waitcnt, code, &[opcode], DATA, 0)[0] >= 1);
+            }
+        }
+    }
+
+    /// Cycles of `LDRH r0, [r1]` from the first ROM window, without the data access's 5 at reset.
+    fn rom_halfword(memory: &mut MemoryMap) -> u32 {
+        memory.write_u32(CODE, 0xE1D1_00B0);
+        let mut cpu = ThumbCpu::boot_hle();
+        cpu.registers[1] = 0x0800_0100;
+        cpu.registers[15] = CODE;
+        cpu.step_with_cycles(memory).unwrap() - 2
+    }
+
+    #[test]
+    fn a_waitcnt_write_applies_from_the_next_access() {
+        for (name, store, value, address, expected) in [
+            ("STRB", 0xE5C1_0000, 0x0C, WAITCNT_ADDR, 9),
+            ("STRH", 0xE1C1_00B0, 0x0C, WAITCNT_ADDR, 9),
+            ("STR", 0xE581_0000, 0x0C, WAITCNT_ADDR, 9),
+            ("STRB to the high byte", 0xE5C1_0000, 0x0C, WAITCNT_ADDR + 1, 5),
+        ] {
+            let (mut cpu, mut memory) =
+                machine(ExecutionState::Arm, 0, CODE, &[store], address, TARGET);
+            cpu.registers[0] = value;
+            cpu.step(&mut memory).unwrap();
+            assert_eq!(rom_halfword(&mut memory), expected, "{name}");
+        }
+        // The high byte alone selects the third window's timing: 8 wait states.
+        let mut memory = MemoryMap::new();
+        memory.write_u8(WAITCNT_ADDR + 1, 0x03);
+        memory.write_u32(CODE, 0xE1D1_00B0);
+        let mut cpu = ThumbCpu::boot_hle();
+        cpu.registers[1] = 0x0C00_0100;
+        cpu.registers[15] = CODE;
+        assert_eq!(cpu.step_with_cycles(&mut memory).unwrap(), 2 + 9);
+    }
+
+    #[test]
+    fn rom_code_that_writes_waitcnt_speeds_up_after_the_store() {
+        let opcodes = [0x8008, THUMB_NOP]; // STRH r0, [r1]; NOP
+        let (mut cpu, mut memory) = machine(
+            ExecutionState::Thumb,
+            0,
+            0x0800_0100,
+            &opcodes,
+            WAITCNT_ADDR,
+            0,
+        );
+        cpu.registers[0] = 0x0014; // 4 and 2 cycles
+        let cycles: u32 = (0..2)
+            .map(|_| cpu.step_with_cycles(&mut memory).unwrap())
+            .sum();
+        // The store's fetch at 3 cycles, the store, then a non-sequential fetch at 4.
+        assert_eq!(cycles, 3 + 1 + 4);
+        assert_eq!(memory.read_u16(WAITCNT_ADDR), 0x0014);
+    }
+
+    #[test]
+    fn dma_to_waitcnt_applies_to_the_next_instruction() {
+        let mut memory = MemoryMap::new();
+        memory.write_u16(DATA, 0x000C);
+        let dma3 = crate::memory::DMA0_ADDR + 3 * 12;
+        memory.write_u32(dma3, DATA);
+        memory.write_u32(dma3 + 4, WAITCNT_ADDR);
+        memory.write_u32(dma3 + 8, 0x8000_0001); // one halfword, immediately
+        ThumbCpu::boot_hle().step(&mut memory).unwrap(); // the transfer
+        assert_eq!(memory.read_u16(WAITCNT_ADDR), 0x000C);
+        assert_eq!(rom_halfword(&mut memory), 9);
+    }
+
+    #[test]
+    fn bios_register_reset_restores_the_reset_timing() {
+        // RegisterRamReset with the flag for other registers, then with the one for sound.
+        for (flags, expected) in [(0x80, 5), (0x40, 9)] {
+            let (mut cpu, mut memory) =
+                machine(ExecutionState::Arm, 0x000C, CODE, &[0xEF01_0000], 0, 0);
+            assert_eq!(rom_halfword(&mut memory), 9);
+            memory.write_u32(CODE, 0xEF01_0000);
+            cpu.registers[0] = flags;
+            cpu.step(&mut memory).unwrap();
+            assert_eq!(rom_halfword(&mut memory), expected, "flags {flags:#04X}");
+        }
+    }
+
+    #[test]
+    fn the_prefetch_enable_bit_reads_back_and_changes_no_timing() {
+        for setting in [0x0000, 0x0014] {
+            let run = |waitcnt| {
+                // MOV r0, #1; LDR r0, [r1]; LSL r0, r2; B
+                let opcodes = [0x2001, 0x6808, 0x4090, 0xE000];
+                step_all(ExecutionState::Thumb, waitcnt, 0x0800_0100, &opcodes, DATA, 0)
+            };
+            assert_eq!(run(setting), run(setting | 0x4000));
+            let mut memory = MemoryMap::new();
+            memory.write_u16(WAITCNT_ADDR, setting | 0x4000);
+            assert_eq!(memory.read_u16(WAITCNT_ADDR), setting | 0x4000);
         }
     }
 
