@@ -48,12 +48,25 @@ impl ThumbCpu {
         self.end_code_burst();
     }
 
+    /// Charges a read with the internal cycle of its instruction. Every instruction that loads,
+    /// `SWP` included, has one, however many words it transfers, and exactly one first read.
+    fn charge_read(
+        &mut self,
+        memory: &MemoryMap,
+        address: u32,
+        width: AccessWidth,
+        kind: AccessKind,
+    ) {
+        self.cycles += u32::from(kind == AccessKind::NonSequential);
+        self.charge_data(memory, address, width, kind);
+    }
+
     pub(super) fn charge_internal(&mut self, cycles: u32) {
         self.cycles += cycles;
         self.end_code_burst();
     }
 
-    /// A pipeline refill keeps its own sequence, even when internal cycles are charged after it.
+    /// A pipeline refill keeps its own sequence, even when a charge comes after it.
     fn end_code_burst(&mut self) {
         if self.code_fetches == CodeFetches::Sequential {
             self.code_fetches = CodeFetches::NonSequential;
@@ -117,7 +130,7 @@ impl ThumbCpu {
     }
 
     pub(super) fn read_byte(&mut self, memory: &MemoryMap, address: u32) -> u32 {
-        self.charge_data(
+        self.charge_read(
             memory,
             address,
             AccessWidth::Byte,
@@ -134,7 +147,7 @@ impl ThumbCpu {
     /// Reads a word for `POP`, which does not align SP: save memory returns the byte that SP
     /// addresses. The access is priced at its aligned address, as every other.
     pub(super) fn pop_word(&mut self, memory: &MemoryMap, address: u32, kind: AccessKind) -> u32 {
-        self.charge_data(memory, address & !3, AccessWidth::Word, kind);
+        self.charge_read(memory, address & !3, AccessWidth::Word, kind);
         memory.read_u32(address)
     }
 
@@ -190,7 +203,7 @@ impl ThumbCpu {
     /// Halfword load; a misaligned address rotates the aligned halfword right by 8 (ARM7TDMI).
     pub(super) fn load_halfword(&mut self, memory: &MemoryMap, address: u32) -> u32 {
         let aligned = address & !1;
-        self.charge_data(
+        self.charge_read(
             memory,
             aligned,
             AccessWidth::Halfword,

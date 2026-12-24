@@ -278,7 +278,6 @@ impl ThumbCpu {
             self.write_word(memory, transfer_address, value, AccessKind::NonSequential);
             loaded
         };
-        self.charge_internal(1);
         self.registers[destination] = loaded;
         Ok(())
     }
@@ -381,7 +380,6 @@ impl ThumbCpu {
             } else {
                 self.load_word(memory, transfer_address)
             };
-            self.charge_internal(1);
             // Base writeback happens first, so a load into the base register wins.
             if writes_back {
                 self.registers[base_register] = adjusted_base;
@@ -447,7 +445,6 @@ impl ThumbCpu {
                 (true, true) => self.load_signed_halfword(memory, transfer_address),
                 (false, false) => unreachable!(),
             };
-            self.charge_internal(1);
             if writes_back {
                 self.registers[base_register] = adjusted_base;
             }
@@ -530,7 +527,6 @@ impl ThumbCpu {
                 }
                 transfer_address = transfer_address.wrapping_add(4);
             }
-            self.charge_internal(1);
         } else {
             let first_register = register_list.trailing_zeros() as usize;
             for register in 0..16 {
