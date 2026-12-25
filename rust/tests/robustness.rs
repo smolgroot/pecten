@@ -259,8 +259,14 @@ fn random_waitcnt_values_with_the_prefetch_buffer_on_never_panic() {
     });
 }
 
-/// A core whose prefetch buffer is partly filled, and where a state of it keeps the buffer: a byte
-/// that says it runs, the address (4), the halfwords held (1), and the cycles left on a read (1).
+/// A running prefetch buffer as a state keeps it: a byte that says it runs, the address, the
+/// halfwords held, and the cycles left on a read.
+fn saved_buffer(address: u32, held: u8, cycles_left: u8) -> [u8; 7] {
+    let [a, b, c, d] = address.to_le_bytes();
+    [1, a, b, c, d, held, cycles_left]
+}
+
+/// A core whose prefetch buffer runs, and where a state of it keeps the [`saved_buffer`].
 fn core_with_running_buffer() -> (GbaCore, usize) {
     let mut core = GbaCore::new();
     core.load_rom(&arm_rom(&[
@@ -277,9 +283,7 @@ fn core_with_running_buffer() -> (GbaCore, usize) {
     // The multiply waited 6 cycles for two reads of 3. Its fetch, the next opcode but two, took a
     // cycle of the next read.
     let next = core.cpu.registers[15] + 12;
-    let mut buffer = vec![1];
-    buffer.extend(next.to_le_bytes());
-    buffer.extend([0, 2]);
+    let buffer = saved_buffer(next, 0, 2);
     let state = core.save_state();
     let mut found = (0..400).filter(|&offset| state[offset..].starts_with(&buffer));
     let offset = found.next().expect("the state holds the buffer");
@@ -293,9 +297,8 @@ fn states_with_an_impossible_prefetch_buffer_are_refused() {
     let state = core.save_state();
     let mut load = |address: u32, held: u8, cycles_left: u8| {
         let mut changed = state.clone();
-        changed[offset + 1..offset + 5].copy_from_slice(&address.to_le_bytes());
-        changed[offset + 5] = held;
-        changed[offset + 6] = cycles_left;
+        let buffer = saved_buffer(address, held, cycles_left);
+        changed[offset..offset + buffer.len()].copy_from_slice(&buffer);
         let result = core.load_state(&changed);
         if result.is_err() {
             assert!(core.save_state() == state, "a refused state changes nothing");
@@ -351,18 +354,18 @@ fn corrupted_prefetch_buffer_states_never_panic() {
     assert_no_panics(512, |rng| {
         let mut core = source.clone();
         let mut corrupted = state.clone();
+        let buffer = &mut corrupted[offset..offset + saved_buffer(0, 0, 0).len()];
         if rng.below(2) == 0 {
             for _ in 0..1 + rng.below(3) {
-                corrupted[offset + rng.below(7)] = rng.next_u64() as u8;
+                buffer[rng.below(buffer.len())] = rng.next_u64() as u8;
             }
         } else {
             // Values near the limits, most of which are accepted.
             let window = 0x0800_0000 + (rng.below(3) as u32) * 0x0200_0000;
             let block = rng.below(0x100) as u32 * 0x2_0000;
             let address = window + block + 0x100 - 2 * rng.below(0x100) as u32;
-            corrupted[offset + 1..offset + 5].copy_from_slice(&address.to_le_bytes());
-            corrupted[offset + 5] = rng.below(10) as u8;
-            corrupted[offset + 6] = rng.below(11) as u8;
+            let (held, cycles_left) = (rng.below(10) as u8, rng.below(11) as u8);
+            buffer.copy_from_slice(&saved_buffer(address, held, cycles_left));
         }
         let _ = core.load_state(&corrupted);
         let waitcnt = PREFETCH | rng.next_u32() & WAIT_STATES;
