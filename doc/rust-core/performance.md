@@ -31,10 +31,11 @@ The benchmark does not run in CI, and a slowdown fails nothing: speeds vary too 
 | --- | --- |
 | `arm-loop` | ARM code in IWRAM: ALU operations, shifts, a multiply, conditions, loads and stores |
 | `thumb-loop` | Thumb code in the cartridge: ALU operations, calls with a stack frame, a multiply, loads and stores |
+| `thumb-loop-prefetch` | The loop of `thumb-loop` with the [prefetch buffer](./memory-map.md#prefetch-buffer) on and the same wait states |
 | `memory-copy` | Block copies from the cartridge to EWRAM, then halfword copies within EWRAM |
 | `gba-tests-arm`, `gba-tests-thumb`, `gba-tests-memory`, `mgba-suite-menu` | The vendored [test ROMs](./testing-strategy.md#external-test-roms) |
 
-The first three are generated programs that never wait, with a blank screen and no sound. They are a worst case for the CPU. `rust/tests/bench_workloads.rs` checks that idle-loop skipping never applies to them. The test ROMs soon reach a loop or a menu, so over 300 frames they mainly measure that:
+The first four are generated programs that never wait, with a blank screen and no sound. They are a worst case for the CPU. `rust/tests/bench_workloads.rs` checks that idle-loop skipping never applies to them, and that the buffer lets `thumb-loop-prefetch` run more steps per frame than `thumb-loop`. The test ROMs soon reach a loop or a menu, so over 300 frames they mainly measure that:
 
 - The three `gba-tests` ROMs end in a branch to itself. Idle-loop skipping does not cover that, so they measure a single instruction repeated, and their rows are nearly the same. Without drawing they take about 60% of the time (about 90% before wait states), so a change there can come from CPU stepping or from drawing.
 - `mgba-suite-menu` draws the most, and takes about 70% of its time without drawing.
@@ -94,7 +95,7 @@ The 4× slowdown is Chrome's stand-in for a mid-range phone. **No real phone was
 - **Most of the rise in `ns/step` is drawing.** Drawing a frame costs about the same as before, but fewer steps now share it. A separate native run without drawing took about 28 ns per step before and 33 ns after in `gba-tests-arm`, 41 and 45 ns in `memory-copy`, and 35 ns both times in `thumb-loop`. What remains is stepping itself; where it comes from was not profiled.
 - **`mgba-suite-menu` lost 5% natively and in Chrome, and 8% with the slowdown.** It runs only 2–3% fewer steps, so it gains little from them. The loss is within the noise, but all three measurements agree on its direction.
 
-The [prefetch buffer](./memory-map.md#prefetch-buffer) lets cartridge code run more instructions per frame again in programs that turn it on, so `fps` may fall there. No workload does so yet.
+The [prefetch buffer](./memory-map.md#prefetch-buffer) lets cartridge code run more instructions per frame again in programs that turn it on, so `fps` may fall there. `thumb-loop-prefetch` does so; it was added after this baseline.
 
 ## Profile
 
