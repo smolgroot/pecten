@@ -1,6 +1,6 @@
 # ARM7TDMI CPU
 
-The CPU is an ARMv4T interpreter (`ThumbCpu` in `rust/src/cpu/`: `mod.rs` holds the core state and stepping, `arm.rs` and `thumb.rs` the two instruction sets, `alu.rs` the flags and shifter, `bus.rs` the memory accesses and their cycles, and `bios_hle.rs` the SWI services) with a high-level-emulated (HLE) BIOS. It passes the ARM and Thumb suites from [jsmolka/gba-tests](https://github.com/jsmolka/gba-tests) (see [Testing Strategy](./testing-strategy.md)); that is evidence of instruction-level correctness, not of compatibility with any particular game.
+The CPU is an ARMv4T interpreter (`ThumbCpu` in `rust/src/cpu/`: `mod.rs` holds the core state and stepping, `arm.rs` and `thumb.rs` the two instruction sets, `alu.rs` the flags and shifter, `bus.rs` the memory accesses and their cycles, `prefetch.rs` the cartridge prefetch buffer, and `bios_hle.rs` the SWI services) with a high-level-emulated (HLE) BIOS. It passes the ARM and Thumb suites from [jsmolka/gba-tests](https://github.com/jsmolka/gba-tests) (see [Testing Strategy](./testing-strategy.md)); that is evidence of instruction-level correctness, not of compatibility with any particular game.
 
 ## Boot
 
@@ -98,19 +98,21 @@ An instruction costs its data accesses, then its internal cycles, then the opcod
 
 `MemoryMap::access_cycles` (`rust/src/memory/access.rs`) prices every access from its address, width, and N or S kind. It is the only place that does. The table holds when every access takes 1 cycle, as in internal work RAM. In external work RAM, palette RAM, VRAM, and the cartridge, each N or S takes the [cost of the region](./memory-map.md#access-costs), for opcode fetches and data alike. A refill is priced at the target: a `BX` from internal work RAM to ARM code in external work RAM takes 6 + 6 + 6 cycles.
 
-**Not modeled:** there is no prefetch buffer (TIME-03, [Cartridge timing](./memory-map.md#cartridge-timing)). Accesses to palette RAM and VRAM never wait for the display, although hardware adds a cycle while it is drawing from that memory.
+While `WAITCNT` turns the [prefetch buffer](./memory-map.md#prefetch-buffer) on, it sets the cost of opcode fetches from the cartridge in place of the N and S costs.
+
+**Not modeled:** accesses to palette RAM and VRAM never wait for the display, although hardware adds a cycle while it is drawing from that memory.
 
 DMA, BIOS services, open-bus values, rendering, and host reads are not CPU accesses and are not charged there.
 
 How the opcode fetches are charged:
 - The fetch that runs alongside an instruction is charged to the instruction before it.
 - An instruction that does not jump pays for one fetch, at the address the pipeline reaches next: 12 bytes ahead in ARM state, 6 in Thumb state. It is priced after the instruction runs, so a store to `WAITCNT` already changes it.
-- That fetch is non-sequential after a data access or an internal cycle, and sequential otherwise. The table above shows the ARM manual's view, where the fetch after an internal cycle is sequential. On the cartridge bus the burst has ended by then ([GBATEK](https://problemkaputt.de/gbatek.htm#gbagamepakprefetch), "Prefetch Disable Bug"). The mGBA suite confirms this rule for loads, stores, and multiplies. It does not test register-specified shifts, `SWP`, or loads into PC.
+- With the prefetch buffer off, that fetch is non-sequential after a data access or an internal cycle, and sequential otherwise. The table above shows the ARM manual's view, where the fetch after an internal cycle is sequential. On the cartridge bus the burst has ended by then ([GBATEK](https://problemkaputt.de/gbatek.htm#gbagamepakprefetch), "Prefetch Disable Bug"). The mGBA suite confirms this rule for loads, stores, and multiplies. It does not test register-specified shifts, `SWP`, or loads into PC.
 - A write to PC pays for three fetches at the target, in the target's state: one non-sequential and two sequential. Two refill the pipeline, and the third is the one after them. The fetch that the jump throws away was charged to the instruction before it.
-- The internal cycle of a load comes after all its data accesses.
+- The internal cycle of a load comes after all its data accesses. The prefetch buffer depends on this order.
 - A BIOS service pays for no following fetch, because its estimate covers it.
 
-Nothing is owed to the next instruction, so save states hold no timing state.
+Nothing is owed to the next instruction, so the prefetch buffer is the only timing state of the CPU in a save state.
 
 Time advances only after a whole instruction, so its accesses to I/O all see the state from before it. A timer read therefore counts every fetch that hardware makes before it, because those were charged to earlier instructions.
 

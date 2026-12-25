@@ -27,6 +27,7 @@ I/O registers are stored in the I/O array with their documented read and write m
 
 ## Approximations
 
-- The cartridge prefetch buffer ([Cartridge timing](../rust-core/memory-map.md#cartridge-timing)) and the wait for video memory while the display is drawing ([Access costs](../rust-core/memory-map.md#access-costs)) are not modeled.
+- The wait for video memory while the display is drawing ([Access costs](../rust-core/memory-map.md#access-costs)) is not modeled.
+- The cartridge prefetch buffer is modeled, with a few assumptions ([Prefetch buffer](../rust-core/memory-map.md#prefetch-buffer)).
 - Unmapped addresses read the last prefetched opcode (open bus); write-only registers still read `0`.
 - BIOS read protection returns a modeled latch value, which save states include ([HLE BIOS](../rust-core/bios.md#generated-image)).

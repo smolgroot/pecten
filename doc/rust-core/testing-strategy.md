@@ -37,7 +37,7 @@ The counts are a ratchet. A suite fails when its count drops below its `baseline
 | --- | ---: | ---: | --- |
 | Memory | 1374 | 1552 | |
 | I/O read | 52 | 130 | |
-| Timing | 1090 | 2020 | All 924 CPU results with the prefetch buffer off pass. The rest need the prefetch buffer (TIME-03), DMA costs, BIOS call durations, or the timer start delay. |
+| Timing | 1604 | 2020 | All CPU and C loop tests pass, with the [prefetch buffer](./memory-map.md#prefetch-buffer) off and on (616). The 416 failures are [listed below](#timing-failures). |
 | Timer count-up | 353 | 936 | |
 | Timer IRQ | 0 | 90 | |
 | Shifter | 140 | 140 | |
@@ -51,11 +51,21 @@ The counts are a ratchet. A suite fails when its count drops below its `baseline
 
 The suite's last menu entry, Video, has no automatic run: it logs nothing and reports no count, so it is not scored. Its screens can only be judged by eye.
 
-Reasons for individual failures have not been triaged; a suite that fails here is a lead, not a diagnosis. The suite checks some values only the real BIOS produces, so a full score is not expected under HLE.
+### Timing failures
+
+| Group | Failures | Cause |
+| --- | ---: | --- |
+| DMA | 256 | Transfers have a flat cost, with no wait states or start-up delay ([DMA](./memory-map.md#dma)). |
+| BIOS services (`Div`, `Sqrt`, `ArcTan`, `CpuSet`) | 140 | Their cost is an estimate ([HLE BIOS](./bios.md#timing)). |
+| Calibration | 20 | Off by a constant, which the suite subtracts from every other result. The timer start delay is a likely cause, not a confirmed one. |
+
+### Other failures
+
+Reasons for the individual failures of the other suites have not been triaged; a suite that fails here is a lead, not a diagnosis. The suite checks some values only the real BIOS produces, so a full score is not expected under HLE.
 
 ## Robustness
 
-The release build aborts on panic, which kills the WASM instance, so hostile input must only ever produce errors. `rust/tests/robustness.rs` drives the core with seeded pseudo-random input: random code behind a valid header, random I/O, memory, and cartridge clock writes, and truncated or corrupted save states. Any panic fails the test with its seed. For a deeper search, scale the case counts and enable overflow checks:
+The release build aborts on panic, which kills the WASM instance, so hostile input must only ever produce errors. `rust/tests/robustness.rs` drives the core with seeded pseudo-random input: random code behind a valid header, random I/O, memory, and cartridge clock writes, random `WAITCNT` values with the prefetch buffer on, and truncated or corrupted save states, with cases that corrupt only the clock or the prefetch buffer. Any panic fails the test with its seed. For a deeper search, scale the case counts and enable overflow checks:
 
 ```sh
 GBA_FUZZ_SCALE=50 RUSTFLAGS="-C overflow-checks=on" cargo test --release --test robustness

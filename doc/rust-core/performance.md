@@ -41,7 +41,7 @@ The first three are generated programs that never wait, with a blank screen and 
 
 ## Baseline
 
-Measured on 2026-12-24 in one session, for commit 4e5bcb4 (before memory wait states, TIME-02) and commit 041bfc1 (with them). The prefetch buffer (TIME-03) must report its effect the same way: both commits measured again on one machine, in one session.
+Measured on 2026-12-24 in one session, for commit 4e5bcb4 (before memory wait states, TIME-02) and commit 041bfc1 (with them). Both are from before the [prefetch buffer](./memory-map.md#prefetch-buffer) (TIME-03), whose effect is not measured yet ([#85](https://github.com/smolgroot/pecten/issues/85)). That takes both commits measured again on one machine, in one session.
 
 Machine: Intel Core Ultra 5 228V laptop on mains power, power-saver profile, Linux 7.0, `powersave` governor, rustc 1.100.1, wasm-pack 0.13.1, Chrome 159.0.8154.58.
 
@@ -94,11 +94,11 @@ The 4× slowdown is Chrome's stand-in for a mid-range phone. **No real phone was
 - **Most of the rise in `ns/step` is drawing.** Drawing a frame costs about the same as before, but fewer steps now share it. A separate native run without drawing took about 28 ns per step before and 33 ns after in `gba-tests-arm`, 41 and 45 ns in `memory-copy`, and 35 ns both times in `thumb-loop`. What remains is stepping itself; where it comes from was not profiled.
 - **`mgba-suite-menu` lost 5% natively and in Chrome, and 8% with the slowdown.** It runs only 2–3% fewer steps, so it gains little from them. The loss is within the noise, but all three measurements agree on its direction.
 
-The prefetch buffer will let cartridge code run more instructions per frame again, so part of the gain in `fps` will go away with it.
+The [prefetch buffer](./memory-map.md#prefetch-buffer) lets cartridge code run more instructions per frame again in programs that turn it on, so `fps` may fall there. No workload does so yet.
 
 ## Profile
 
-**Measured before wait states,** on 2026-12-14 on the same laptop, and not repeated since. `instruction_cycles` no longer exists: each data access is now charged as it is made; the internal cycle of a load and the opcode fetches follow when the instruction ends (`rust/src/cpu/bus.rs`).
+**Measured before wait states,** on 2026-12-14 on the same laptop, and not repeated since. `instruction_cycles` no longer exists: each data access is now charged as it is made; the internal cycles and the opcode fetches follow when the instruction ends (`rust/src/cpu/bus.rs`).
 
 `arm-loop` has the lowest frame rate. This is where its time went in the native build, with `thumb-loop` for comparison:
 

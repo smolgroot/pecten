@@ -21,7 +21,7 @@ Start with the [User Manual](./manual/index.md):
 - SRAM, Flash, and EEPROM saves; save states; `.sav` import and export
 - Keyboard, game controller, and multi-touch input, with haptic feedback on phones
 
-The cartridge prefetch buffer ([known gap](./rust-core/memory-map.md#cartridge-timing)), serial/link hardware, and several BIOS services are not implemented. Passing the test suites does not mean every game boots. The backlog is tracked in [GitHub issues](https://github.com/smolgroot/pecten/issues).
+Serial/link hardware and several BIOS services are not implemented. Passing the test suites does not mean every game boots. The backlog is tracked in [GitHub issues](https://github.com/smolgroot/pecten/issues).
 
 ## Documentation layout
 

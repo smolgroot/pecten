@@ -18,7 +18,7 @@ The project aims to:
 
 The core runs the jsmolka/gba-tests ARM, Thumb, and memory suites and boots cartridges through a high-level-emulated BIOS ([HLE BIOS](../rust-core/bios.md)). It renders all display modes, plays PSG and DirectSound audio, and emulates SRAM, Flash, and EEPROM saves. The browser shell adds a ROM library, save states, keyboard and touch input, and PWA installation.
 
-Not yet implemented: the cartridge prefetch buffer ([known gap](../rust-core/memory-map.md#cartridge-timing)), serial and link hardware, and several BIOS services. Accuracy varies by game.
+Not yet implemented: serial and link hardware and several BIOS services. Accuracy varies by game.
 
 ## Recommended workflow
 
