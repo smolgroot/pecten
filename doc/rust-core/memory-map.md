@@ -82,7 +82,7 @@ While `WAITCNT` bit 14 is set, the cartridge reads ahead whenever the CPU does n
 
 DMA, halting, skipped idle loops, and BIOS services leave the buffer unchanged. Two of the rules above still apply to them: `SoftReset` writes PC, and a DMA transfer or a service can clear bit 14.
 
-The order of an instruction's accesses matters here ([Timing](./thumb-cpu.md#timing)): the internal cycle of a load comes after its data accesses, and the fetch comes last. A store to `WAITCNT` therefore changes the fetch of the same instruction.
+The rules apply in the order in which an instruction makes its accesses ([Timing](./thumb-cpu.md#timing)).
 
 GBATEK describes neither the extra cycle nor what a jump does. Those rules come from the results that the [mGBA suite](./testing-strategy.md#mgba-suite) expects, and the model is as exact as its timing tests can observe.
 
@@ -90,6 +90,7 @@ Assumptions and approximations:
 - That backup memory stops the buffer, and without an extra cycle, is an assumption. It shares the cartridge bus, but no test ROM covers it.
 - DMA from or to the cartridge does not disturb the buffer, although both need the same bus ([#20](https://github.com/smolgroot/pecten/issues/20)).
 - A BIOS service has no opcode fetch of its own, so the first fetch after it does not find its opcode at the start of the buffer and is non-sequential.
+- Near the end of the cartridge, the buffer reads on past `0x0DFFFFFF`, at the price of backup memory. No opcode fetch uses those reads, but one in its last cycle still adds 1 cycle to a data access to ROM.
 - The buffer notices bit 14 when the CPU fetches or starts an instruction. If DMA or a BIOS service clears the bit and sets it again before the next instruction, the buffer runs on.
 - A read that is under way when the wait states change finishes with the old ones.
 

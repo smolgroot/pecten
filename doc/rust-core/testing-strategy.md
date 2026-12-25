@@ -37,7 +37,7 @@ The counts are a ratchet. A suite fails when its count drops below its `baseline
 | --- | ---: | ---: | --- |
 | Memory | 1374 | 1552 | |
 | I/O read | 52 | 130 | |
-| Timing | 1604 | 2020 | All CPU and C loop tests pass, with the [prefetch buffer](./memory-map.md#prefetch-buffer) off and on (616). The 416 failures are [listed below](#timing-failures). |
+| Timing | 1604 | 2020 | All 1540 CPU and C loop results pass: 616 from ROM with the [prefetch buffer](./memory-map.md#prefetch-buffer) on, 616 from ROM with it off, and 308 from work RAM. The other 64 passes are DMA results. The 416 failures are [listed below](#timing-failures). |
 | Timer count-up | 353 | 936 | |
 | Timer IRQ | 0 | 90 | |
 | Shifter | 140 | 140 | |

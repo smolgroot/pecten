@@ -96,9 +96,9 @@ An instruction costs its data accesses, then its internal cycles, then the opcod
 
 *m* is 1 to 4, from the multiplier's early termination. An empty register list transfers one word, PC.
 
-`MemoryMap::access_cycles` (`rust/src/memory/access.rs`) prices every access from its address, width, and N or S kind. It is the only place that does. The table holds when every access takes 1 cycle, as in internal work RAM. In external work RAM, palette RAM, VRAM, and the cartridge, each N or S takes the [cost of the region](./memory-map.md#access-costs), for opcode fetches and data alike. A refill is priced at the target: a `BX` from internal work RAM to ARM code in external work RAM takes 6 + 6 + 6 cycles.
+`MemoryMap::access_cycles` (`rust/src/memory/access.rs`) prices an access from its address, width, and N or S kind. It is the only place that applies wait states. The table holds when every access takes 1 cycle, as in internal work RAM. In external work RAM, palette RAM, VRAM, and the cartridge, each N or S takes the [cost of the region](./memory-map.md#access-costs), for opcode fetches and data alike. A refill is priced at the target: a `BX` from internal work RAM to ARM code in external work RAM takes 6 + 6 + 6 cycles.
 
-While `WAITCNT` turns the [prefetch buffer](./memory-map.md#prefetch-buffer) on, it sets the cost of opcode fetches from the cartridge in place of the N and S costs.
+While `WAITCNT` turns the [prefetch buffer](./memory-map.md#prefetch-buffer) on, an opcode fetch that the buffer serves costs what is left of the buffer's own reads, which `access_cycles` prices. Every other opcode fetch from the cartridge is then non-sequential.
 
 **Not modeled:** accesses to palette RAM and VRAM never wait for the display, although hardware adds a cycle while it is drawing from that memory.
 

@@ -15,6 +15,7 @@ Start with the [User Manual](./manual/index.md):
 ## Current status
 
 - ARMv4T ARM/Thumb CPU passing the jsmolka/gba-tests ARM, Thumb, and memory suites
+- Memory and cartridge wait states, with the cartridge's [prefetch buffer](./rust-core/memory-map.md#prefetch-buffer)
 - High-level-emulated BIOS with the common `SWI` services; no BIOS image is needed
 - Scanline renderer for all display modes, with objects, windows, and blending
 - PSG and DirectSound audio at 32,768 Hz
