@@ -828,6 +828,72 @@ mod tests {
         }
     }
 
+    /// The bus sees the same accesses in the same order whichever instruction pays for a fetch, so
+    /// a sequence takes the sum of them: one fetch per instruction and two more per jump
+    /// (ARM7TDMI data sheet, "Instruction Cycle Operations"), at the costs GBATEK gives.
+    #[test]
+    fn a_sequence_takes_the_sum_of_its_bus_accesses() {
+        // All data is in internal work RAM. The fetch after an instruction marked N is
+        // non-sequential, as is the first of the three after a jump: 8 N and 4 S for 12 fetches.
+        let arm = &[
+            0xE3A0_0001, // MOV r0, #1
+            0xE591_0000, // N: LDR r0, [r1]           1 access, 1 internal cycle
+            0xE080_0212, // N: ADD r0, r0, r2, LSL r2 1 internal cycle
+            0xE000_0392, // N: MUL r0, r2, r3         2 internal cycles
+            0xE581_0000, // N: STR r0, [r1]           1 access
+            0xEAFF_FFFF, // B to the next instruction
+            0xE101_0092, // N: SWP r0, r2, [r1]       2 accesses, 1 internal cycle
+            0xE891_001D, // N: LDMIA r1, {r0, r2-r4}  4 accesses, 1 internal cycle
+            0xE881_001D, // N: STMIA r1, {r0, r2-r4}  4 accesses
+            NOP,
+        ];
+        let arm_data_and_internal = 12 + 6;
+        // 10 N and 7 S for 17 fetches.
+        let thumb = &[
+            0x2001, // MOV r0, #1
+            0x6808, // N: LDR r0, [r1]             1 access, 1 internal cycle
+            0x4090, // N: LSL r0, r2               1 internal cycle
+            0x4353, // N: MUL r3, r2               2 internal cycles
+            0x6008, // N: STR r0, [r1]             1 access
+            0xE7FF, // B to the next instruction
+            0xF000, // BL to the next instruction, first half
+            0xF800, // second half, which jumps
+            0xBC05, // N: POP {r0, r2}             2 accesses, 1 internal cycle
+            0xB505, // N: PUSH {r0, r2, lr}        3 accesses
+            0xC90D, // N: LDMIA r1!, {r0, r2, r3}  3 accesses, 1 internal cycle
+            0xC10D, // N: STMIA r1!, {r0, r2, r3}  3 accesses
+            THUMB_NOP,
+        ];
+        let thumb_data_and_internal = 13 + 6;
+        // Code address, WAITCNT, and the cycles of an N and an S halfword; a word takes N + S in
+        // the cartridge and 2 S in external work RAM.
+        for (code, waitcnt, n, s) in [
+            (0x0200_0100, 0x0000, 3, 3),
+            (0x0800_0100, 0x0000, 5, 3),
+            (0x0800_0100, 0x0014, 4, 2),
+            (0x0A00_0100, 0x0000, 5, 5),
+            (0x0C00_0100, 0x0000, 5, 9),
+        ] {
+            let total = |setup: Setup| -> u32 {
+                Setup { code, waitcnt, ..setup }.steps().iter().sum()
+            };
+            assert_eq!(
+                total(Setup { opcodes: arm, ..ARM }),
+                8 * (n + s) + 4 * (2 * s) + arm_data_and_internal,
+                "ARM at {code:#010X}, WAITCNT {waitcnt:#06X}"
+            );
+            assert_eq!(
+                total(Setup { opcodes: thumb, ..THUMB }),
+                10 * n + 7 * s + thumb_data_and_internal,
+                "Thumb at {code:#010X}, WAITCNT {waitcnt:#06X}"
+            );
+        }
+        // In internal work RAM every fetch takes 1 cycle.
+        let total = |setup: Setup| -> u32 { setup.steps().iter().sum() };
+        assert_eq!(total(Setup { opcodes: arm, ..ARM }), 12 + 18);
+        assert_eq!(total(Setup { opcodes: thumb, ..THUMB }), 17 + 19);
+    }
+
     #[test]
     fn a_broken_burst_at_a_128k_block_is_not_charged_twice() {
         const BLOCK: u32 = 0x0802_0000;
