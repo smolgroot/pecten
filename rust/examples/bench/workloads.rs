@@ -27,6 +27,10 @@ pub fn workloads() -> Vec<Workload> {
     vec![
         synthetic("arm-loop", &ARM_LOOP),
         synthetic("thumb-loop", &THUMB_LOOP),
+        synthetic(
+            "thumb-loop-prefetch",
+            &[&PREFETCH_ON[..], &THUMB_LOOP].concat(),
+        ),
         synthetic("memory-copy", &MEMORY_COPY),
         vendored(
             "gba-tests-arm",
@@ -136,6 +140,16 @@ const THUMB_LOOP: [u32; 21] = [
     0xBC105CB8, //       ldrb  r0, [r7, r2]    ; pop  {r4}
     0x4708BC02, //       pop   {r1}            ; bx   r1
     0x000046C0, //       nop
+];
+
+/// Goes before `THUMB_LOOP`, which does not depend on its own address. Turns the prefetch buffer
+/// on and leaves the wait states at their reset values, so both runs differ only by the buffer.
+#[rustfmt::skip]
+const PREFETCH_ON: [u32; 4] = [
+    0xE3A01301, //       mov   r1, #0x04000000
+    0xE2811F81, //       add   r1, r1, #0x204
+    0xE3A02901, //       mov   r2, #0x4000
+    0xE1C120B0, //       strh  r2, [r1]        ; WAITCNT
 ];
 
 /// Memory traffic: 4 KiB from the cartridge to EWRAM in blocks of eight words, then 2 KiB

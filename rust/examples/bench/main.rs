@@ -69,7 +69,7 @@ fn main() -> ExitCode {
 
     println!("frames: {frames}, runs: {runs}");
     println!(
-        "{:<17}  {:>7}  {:>6}  {:>11}  {:>7}",
+        "{:<19}  {:>7}  {:>6}  {:>11}  {:>7}",
         "workload", "fps", "spread", "steps/frame", "ns/step"
     );
     let mut entries = Vec::new();
@@ -84,7 +84,7 @@ fn main() -> ExitCode {
         let median = times[times.len() / 2];
         let fps = f64::from(frames) / median;
         println!(
-            "{:<17}  {fps:>7.1}  {:>5.1}%  {:>11}  {:>7.2}",
+            "{:<19}  {fps:>7.1}  {:>5.1}%  {:>11}  {:>7.2}",
             workload.name,
             (times[times.len() - 1] - times[0]) / median * 100.0,
             steps / u64::from(frames),

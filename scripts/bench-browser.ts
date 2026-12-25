@@ -103,7 +103,7 @@ try {
     if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? 'The benchmark page failed')
     console.log(`\nCPU slowdown: ${rate}x`)
     for (const [name, ...numbers] of result.value) {
-      console.log(name.padEnd(17) + numbers.map((text) => text.padStart(11)).join(''))
+      console.log(name.padEnd(19) + numbers.map((text) => text.padStart(11)).join(''))
     }
   }
 } finally {
