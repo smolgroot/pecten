@@ -1,20 +1,19 @@
-//! The CPU's side of the bus: data accesses, internal cycles, and opcode fetches, each charged to
-//! the running instruction as it is made.
+//! The CPU's side of the bus. Data accesses and most internal cycles are charged to the running
+//! instruction as they are made; the internal cycle of a load and the opcode fetches that follow
+//! are charged when the instruction ends.
 
 use super::*;
 use crate::memory::{AccessKind, AccessWidth};
 
-/// The opcode fetches charged when an instruction ends, besides the one that runs with it.
+/// The opcode fetches that follow an instruction's data accesses and internal cycles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CodeFetches {
-    /// None: the next fetch continues the burst.
+    /// One that continues the burst.
     Sequential,
-    /// The next fetch follows a data access or an internal cycle. The ARM7TDMI marks some of
-    /// these as sequential, but on the cartridge bus the burst has ended (GBATEK, "Prefetch
-    /// Disable Bug"). The next instruction pays for a sequential fetch, so this one pays the
-    /// difference.
+    /// One after a data access or an internal cycle. The ARM7TDMI marks some of these as
+    /// sequential, but on the cartridge bus the burst has ended (GBATEK, "Prefetch Disable Bug").
     NonSequential,
-    /// Two that refill the pipeline at the new program counter.
+    /// Three at the new program counter: two that refill the pipeline, and the one after them.
     Refill,
     /// None: the cost of a BIOS service covers everything.
     BiosService,
@@ -48,8 +47,8 @@ impl ThumbCpu {
         self.end_code_burst();
     }
 
-    /// Charges a read with the internal cycle of its instruction. Every instruction that loads,
-    /// `SWP` included, has one, however many words it transfers, and exactly one first read.
+    /// Every instruction that loads, `SWP` included, has one internal cycle, however many words it
+    /// transfers. It comes after all the data accesses, so [`Self::end_instruction`] charges it.
     fn charge_read(
         &mut self,
         memory: &MemoryMap,
@@ -57,7 +56,7 @@ impl ThumbCpu {
         width: AccessWidth,
         kind: AccessKind,
     ) {
-        self.cycles += u32::from(kind == AccessKind::NonSequential);
+        self.has_loaded = true;
         self.charge_data(memory, address, width, kind);
     }
 
@@ -79,46 +78,43 @@ impl ThumbCpu {
         self.code_fetches = CodeFetches::BiosService;
     }
 
-    /// Starts the cycle count of the instruction at `address` with the opcode fetch that runs
-    /// along with it: the pipeline is two instructions ahead of the one that executes. Runs before
-    /// the instruction, whose stores can change the cost of later accesses.
     #[inline(always)]
-    pub(super) fn begin_instruction(&mut self, memory: &MemoryMap, address: u32, thumb: bool) {
-        let prefetch = address.wrapping_add(2 * opcode_size(thumb));
-        self.cycles = fetch_cycles(memory, prefetch, thumb, AccessKind::Sequential);
+    pub(super) fn begin_instruction(&mut self) {
+        self.cycles = 0;
+        self.has_loaded = false;
         self.code_fetches = CodeFetches::Sequential;
     }
 
-    /// Charges what the instruction at `address`, which ran in Thumb state if `thumb`, adds to the
-    /// opcode fetches after it.
+    /// Charges what follows the data accesses of the instruction at `address`, which ran in Thumb
+    /// state if `thumb`: the internal cycle of a load, then the opcode fetches.
+    ///
+    /// The fetch that runs alongside an instruction was charged to the one before it. The pipeline
+    /// is two instructions ahead of the one that executes, so the next fetch is three ahead.
     #[inline(always)]
     pub(super) fn end_instruction(&mut self, memory: &MemoryMap, address: u32, thumb: bool) {
         use AccessKind::{NonSequential, Sequential};
 
-        match self.code_fetches {
-            CodeFetches::Sequential | CodeFetches::BiosService => {}
-            CodeFetches::NonSequential => {
-                let next = address.wrapping_add(3 * opcode_size(thumb));
-                // Below the cartridge, both kinds cost the same.
-                if next >= ROM_BASE {
-                    // They also do where a 128 KiB block starts, so that fetch is not charged
-                    // twice. `WAITCNT` can make a first access faster than a second one; the lower
-                    // bound keeps time moving forward.
-                    let cycles = self.cycles + fetch_cycles(memory, next, thumb, NonSequential);
-                    self.cycles = cycles
-                        .saturating_sub(fetch_cycles(memory, next, thumb, Sequential))
-                        .max(1);
-                }
-            }
-            CodeFetches::Refill => {
-                // The state may have changed with the program counter (BX, exception return).
-                let target = self.registers[15];
-                let thumb = self.is_thumb();
-                let next = target.wrapping_add(opcode_size(thumb));
-                self.cycles += fetch_cycles(memory, target, thumb, NonSequential)
-                    + fetch_cycles(memory, next, thumb, Sequential);
-            }
+        if self.code_fetches == CodeFetches::BiosService {
+            return;
         }
+        self.cycles += u32::from(self.has_loaded);
+        if self.code_fetches == CodeFetches::Refill {
+            // The state may have changed with the program counter (BX, exception return).
+            let target = self.registers[15];
+            let thumb = self.is_thumb();
+            let size = opcode_size(thumb);
+            self.cycles += fetch_cycles(memory, target, thumb, NonSequential)
+                + fetch_cycles(memory, target.wrapping_add(size), thumb, Sequential)
+                + fetch_cycles(memory, target.wrapping_add(2 * size), thumb, Sequential);
+            return;
+        }
+        let kind = if self.code_fetches == CodeFetches::NonSequential {
+            NonSequential
+        } else {
+            Sequential
+        };
+        let next = address.wrapping_add(3 * opcode_size(thumb));
+        self.cycles += fetch_cycles(memory, next, thumb, kind);
     }
 
     /// Writes the program counter, aligned for the current state, and refills the pipeline. Every
@@ -311,6 +307,11 @@ mod tests {
                 .iter()
                 .map(|_| cpu.step_with_cycles(&mut memory).unwrap())
                 .collect()
+        }
+
+        /// Cycles of all the opcodes together.
+        fn total(&self) -> u32 {
+            self.steps().iter().sum()
         }
 
         /// Cycles of `opcode` alone.
@@ -553,18 +554,19 @@ mod tests {
     fn a_branch_refills_the_pipeline_at_the_cost_of_the_target() {
         for (region, addresses, [_, halfword, word]) in REGION_COSTS {
             for &target in addresses.iter().take(2) {
-                // One fetch in internal work RAM, then two at the target in the target's state.
+                // Three fetches at the target in the target's state: 2S + 1N, and outside the
+                // cartridge both kinds cost the same.
                 for (setup, bx) in [(ARM, 0xE12F_FF17), (THUMB, 0x4738)] {
                     let state = setup.state;
                     assert_eq!(
                         Setup { target, ..setup }.step(bx),
-                        1 + 2 * word,
+                        3 * word,
                         "{state:?} BX to ARM code at {target:#010X} ({region})"
                     );
                     let target = target | 1;
                     assert_eq!(
                         Setup { target, ..setup }.step(bx),
-                        1 + 2 * halfword,
+                        3 * halfword,
                         "{state:?} BX to Thumb code at {target:#010X} ({region})"
                     );
                 }
@@ -606,8 +608,8 @@ mod tests {
                 thumb + 6,
                 "Thumb STR at {code:#010X}"
             );
-            // The refill is in internal work RAM.
-            assert_eq!(arm_step(0xE12F_FF17, 0), arm + 2, "BX at {code:#010X}");
+            // All three fetches of the jump are in internal work RAM.
+            assert_eq!(arm_step(0xE12F_FF17, 0), 3, "BX at {code:#010X}");
         }
     }
 
@@ -651,13 +653,14 @@ mod tests {
                             // SWP r0, r2, [r1]: two bursts.
                             assert_eq!(step(0xE101_0092), 2 + 2 * (n + s), "SWP {context}");
 
-                            // Fetches: BX to ARM and to Thumb code in the window.
+                            // Fetches: BX to ARM and to Thumb code in the window, where the
+                            // burst is 6 and 3 halfwords long.
                             let bx = |target| {
                                 let waitcnt = waitcnt as u16;
                                 Setup { waitcnt, target, ..ARM }.step(0xE12F_FF17)
                             };
-                            assert_eq!(bx(data), 1 + n + 3 * s, "BX to ARM {context}");
-                            assert_eq!(bx(data | 1), 1 + n + s, "BX to Thumb {context}");
+                            assert_eq!(bx(data), n + 5 * s, "BX to ARM {context}");
+                            assert_eq!(bx(data | 1), n + 2 * s, "BX to Thumb {context}");
                         }
                     }
                 }
@@ -809,62 +812,292 @@ mod tests {
             (0x0C00_0000, 5, 9),
         ] {
             for block in [window + 0x2_0000, window + 0x4_0000] {
-                // Thumb fetches 4 bytes ahead, so the third instruction meets the block.
+                // The pipeline holds two opcodes, so the fetch after an instruction is the one
+                // 6 bytes ahead in Thumb state: the second instruction meets the block.
                 let thumb = Setup {
                     code: block - 8,
                     opcodes: &[THUMB_NOP; 6],
                     ..THUMB
                 };
-                assert_eq!(thumb.steps(), [s, s, n, s, s, s], "Thumb before {block:#010X}");
-                // ARM fetches 8 bytes ahead, so the third one does too.
+                assert_eq!(thumb.steps(), [s, n, s, s, s, s], "Thumb before {block:#010X}");
+                // It is 12 bytes ahead in ARM state, so the second one does too.
                 let arm = Setup {
                     code: block - 16,
                     opcodes: &[NOP; 6],
                     ..ARM
                 };
                 let (n, s) = (n + s, 2 * s);
-                assert_eq!(arm.steps(), [s, s, n, s, s, s], "ARM before {block:#010X}");
+                assert_eq!(arm.steps(), [s, n, s, s, s, s], "ARM before {block:#010X}");
             }
         }
     }
 
+    /// Code addresses with `WAITCNT` and the cycles of an N and an S fetch, for a halfword and for a
+    /// word. In the cartridge a word is two halfwords: N + S, then S + S.
+    const FETCH_COSTS: [(u32, u16, [u32; 2], [u32; 2]); 6] = [
+        (CODE, 0x0000, [1, 1], [1, 1]),
+        (0x0200_0100, 0x0000, [3, 3], [6, 6]),
+        (0x0800_0100, 0x0000, [5, 3], [8, 6]),
+        (0x0800_0100, 0x0014, [4, 2], [6, 4]),
+        (0x0A00_0100, 0x0000, [5, 5], [10, 10]),
+        (0x0C00_0100, 0x0000, [5, 9], [14, 18]),
+    ];
+
+    /// The bus sees the same accesses in the same order whichever instruction pays for a fetch, so
+    /// a sequence takes the sum of them: one fetch per instruction and two more per jump
+    /// (ARM7TDMI data sheet, "Instruction Cycle Operations"), at the costs GBATEK gives.
     #[test]
-    fn a_broken_burst_at_a_128k_block_is_not_charged_twice() {
+    fn a_sequence_takes_the_sum_of_its_bus_accesses() {
+        // All data is in internal work RAM. The fetch after an instruction marked N is
+        // non-sequential, as is the first of the three after a jump: 8 N and 4 S for 12 fetches.
+        let arm = &[
+            0xE3A0_0001, // MOV r0, #1
+            0xE591_0000, // N: LDR r0, [r1]           1 access, 1 internal cycle
+            0xE080_0212, // N: ADD r0, r0, r2, LSL r2 1 internal cycle
+            0xE000_0392, // N: MUL r0, r2, r3         2 internal cycles
+            0xE581_0000, // N: STR r0, [r1]           1 access
+            0xEAFF_FFFF, // B to the next instruction
+            0xE101_0092, // N: SWP r0, r2, [r1]       2 accesses, 1 internal cycle
+            0xE891_001D, // N: LDMIA r1, {r0, r2-r4}  4 accesses, 1 internal cycle
+            0xE881_001D, // N: STMIA r1, {r0, r2-r4}  4 accesses
+            NOP,
+        ];
+        let arm_data_and_internal = 12 + 6;
+        // 10 N and 7 S for 17 fetches.
+        let thumb = &[
+            0x2001, // MOV r0, #1
+            0x6808, // N: LDR r0, [r1]             1 access, 1 internal cycle
+            0x4090, // N: LSL r0, r2               1 internal cycle
+            0x4353, // N: MUL r3, r2               2 internal cycles
+            0x6008, // N: STR r0, [r1]             1 access
+            0xE7FF, // B to the next instruction
+            0xF000, // BL to the next instruction, first half
+            0xF800, // second half, which jumps
+            0xBC05, // N: POP {r0, r2}             2 accesses, 1 internal cycle
+            0xB505, // N: PUSH {r0, r2, lr}        3 accesses
+            0xC90D, // N: LDMIA r1!, {r0, r2, r3}  3 accesses, 1 internal cycle
+            0xC10D, // N: STMIA r1!, {r0, r2, r3}  3 accesses
+            THUMB_NOP,
+        ];
+        let thumb_data_and_internal = 13 + 6;
+        for (code, waitcnt, [n, s], [word_n, word_s]) in FETCH_COSTS {
+            let setup = |opcodes, state| Setup { code, waitcnt, opcodes, state, ..ARM };
+            assert_eq!(
+                setup(arm, ExecutionState::Arm).total(),
+                8 * word_n + 4 * word_s + arm_data_and_internal,
+                "ARM at {code:#010X}, WAITCNT {waitcnt:#06X}"
+            );
+            assert_eq!(
+                setup(thumb, ExecutionState::Thumb).total(),
+                10 * n + 7 * s + thumb_data_and_internal,
+                "Thumb at {code:#010X}, WAITCNT {waitcnt:#06X}"
+            );
+        }
+    }
+
+    /// As above, for a load into PC: its data access, its internal cycle, and N + S + S at the
+    /// target, which is the next instruction. The NOP there adds an S.
+    #[test]
+    fn a_sequence_with_a_load_into_pc_takes_the_sum_of_its_bus_accesses() {
+        for (code, waitcnt, [n, s], [word_n, word_s]) in FETCH_COSTS {
+            let arm = Setup {
+                code,
+                waitcnt,
+                opcodes: &[0xE591_F000, NOP], // LDR pc, [r1]
+                target: code + 4,
+                ..ARM
+            };
+            assert_eq!(
+                arm.total(),
+                2 + word_n + 3 * word_s,
+                "ARM at {code:#010X}, WAITCNT {waitcnt:#06X}"
+            );
+            let thumb = Setup {
+                opcodes: &[0xBD00, THUMB_NOP], // POP {pc}
+                target: code + 2,
+                state: ExecutionState::Thumb,
+                ..arm
+            };
+            assert_eq!(
+                thumb.total(),
+                2 + n + 3 * s,
+                "Thumb at {code:#010X}, WAITCNT {waitcnt:#06X}"
+            );
+        }
+    }
+
+    /// As above, for a `BX` into Thumb state and one back: each pays for its target in the state
+    /// of the target.
+    #[test]
+    fn a_sequence_that_changes_state_takes_the_sum_of_its_bus_accesses() {
+        for (code, waitcnt, [n, s], [word_n, word_s]) in FETCH_COSTS {
+            let setup = Setup {
+                code,
+                waitcnt,
+                opcodes: &[
+                    0xE28F_7001, // ADD r7, pc, #1  S word
+                    0xE12F_FF17, // BX r7           N + S + S halfwords
+                    0x0000_4778, // BX pc (Thumb)   N + S + S words; the upper half never runs
+                    NOP,         //                 S word
+                ],
+                ..ARM
+            };
+            let (mut cpu, mut memory) = setup.machine();
+            let mut states = Vec::new();
+            let mut total = 0;
+            for _ in setup.opcodes {
+                states.push(cpu.is_thumb());
+                total += cpu.step_with_cycles(&mut memory).unwrap();
+            }
+            assert_eq!(states, [false, false, true, false]);
+            assert_eq!(cpu.registers[15], code + 16);
+            assert_eq!(
+                total,
+                (n + 2 * s) + (word_n + 4 * word_s),
+                "at {code:#010X}, WAITCNT {waitcnt:#06X}"
+            );
+        }
+    }
+
+    /// As above, for a jump to work RAM and one back: each pays the costs of its target's region.
+    #[test]
+    fn a_sequence_across_regions_takes_the_sum_of_its_bus_accesses() {
+        // Target, and the cycles of a halfword and a word there, where N and S cost the same.
+        for (target, target_halfword, target_word) in [(TARGET, 1, 1), (0x0200_0200, 3, 6)] {
+            for (code, waitcnt, [n, s], [word_n, word_s]) in FETCH_COSTS {
+                let total = |setup: Setup, jump_back: u32| {
+                    let (mut cpu, mut memory) = setup.machine();
+                    memory.write_u32(target, jump_back);
+                    // Three instructions at `code` and the jump back.
+                    let total: u32 = (0..4)
+                        .map(|_| cpu.step_with_cycles(&mut memory).unwrap())
+                        .sum();
+                    let size = if cpu.is_thumb() { 2 } else { 4 };
+                    assert_eq!(cpu.registers[15], code + 3 * size);
+                    total
+                };
+                let arm = Setup {
+                    code,
+                    waitcnt,
+                    target,
+                    opcodes: &[0xE1A0_E00F, 0xE12F_FF17, NOP], // MOV lr, pc; BX r7; NOP
+                    ..ARM
+                };
+                // S, three at the target, N + S + S back at the NOP, S.
+                assert_eq!(
+                    total(arm, 0xE12F_FF1E), // BX lr
+                    3 * target_word + word_n + 4 * word_s,
+                    "ARM at {code:#010X} to {target:#010X}, WAITCNT {waitcnt:#06X}"
+                );
+                let thumb = Setup {
+                    opcodes: &[0x467E, 0x46BF, THUMB_NOP], // MOV r6, pc; MOV pc, r7; NOP
+                    state: ExecutionState::Thumb,
+                    ..arm
+                };
+                assert_eq!(
+                    total(thumb, 0x46B7), // MOV pc, r6
+                    3 * target_halfword + n + 4 * s,
+                    "Thumb at {code:#010X} to {target:#010X}, WAITCNT {waitcnt:#06X}"
+                );
+            }
+        }
+    }
+
+    /// An interrupt between two NOPs in the first ROM window at reset (GBATEK: 5 and 3 cycles for
+    /// an N and an S halfword, 8 and 6 for a word). The BIOS, the stack, and the handler are in
+    /// memory that takes 1 cycle per access. Accesses: ARM7TDMI data sheet, "Instruction Cycle
+    /// Operations", with every jump as N + S + S at its target.
+    #[test]
+    fn an_interrupt_in_cartridge_code_takes_the_sum_of_its_bus_accesses() {
+        let dispatch_and_handle = [
+            3,         // B to the dispatcher
+            6 + 1,     // STMFD sp!, {r0-r3, r12, lr}: 6 accesses, a fetch
+            1,         // MOV r0, #0x04000000
+            1,         // ADD lr, pc, #0
+            1 + 1 + 3, // LDR pc, [r0, #-4]: an access, an internal cycle, a jump
+            3,         // BX lr, the whole handler
+            6 + 1 + 1, // LDMFD sp!, {r0-r3, r12, lr}: 6 accesses, an internal cycle, a fetch
+        ];
+        for (setup, nop, s, n) in [(ARM, NOP, 6, 8), (THUMB, THUMB_NOP, 3, 5)] {
+            let setup = Setup {
+                code: 0x0800_0100,
+                opcodes: &[nop, nop],
+                ..setup
+            };
+            let (mut cpu, mut memory) = setup.machine();
+            memory.write_u32(TARGET, 0xE12F_FF1E); // the handler: BX lr
+            memory.write_u32(0x0300_7FFC, TARGET);
+            memory.write_u16(crate::memory::IE_ADDR, 1 << 3);
+            memory.write_u8(IME_ADDR, 1);
+            // The interrupted instruction pays for the fetch after it, which the entry discards.
+            let mut cycles = vec![cpu.step_with_cycles(&mut memory).unwrap()];
+            memory.io[0x202] = 1 << 3; // timer 0 request
+            cycles.push(cpu.step_with_cycles(&mut memory).unwrap());
+            assert_eq!(cpu.registers[15], IRQ_VECTOR);
+            memory.io[0x202] = 0; // a real handler would acknowledge it
+            // The dispatcher and the handler, SUBS pc, lr, #4, and the second NOP.
+            for _ in 0..dispatch_and_handle.len() + 2 {
+                cycles.push(cpu.step_with_cycles(&mut memory).unwrap());
+            }
+
+            let mut expected = vec![s, 3]; // the first NOP, the entry
+            expected.extend(dispatch_and_handle);
+            expected.extend([n + s + s, s]); // the return to the cartridge, the second NOP
+            assert_eq!(cycles, expected, "{:?}", setup.state);
+            // 31 cycles do not depend on the cartridge: the entry, the dispatcher, the handler.
+            assert_eq!(cycles.iter().sum::<u32>(), 31 + n + 4 * s, "{:?}", setup.state);
+        }
+    }
+
+    /// The fetch after a data access and the one that starts a block are both non-sequential. One
+    /// that is both costs no more. At reset: 5 and 3 cycles for a halfword, 8 and 6 for a word.
+    #[test]
+    fn a_fetch_after_data_at_a_128k_block_is_not_charged_twice() {
         const BLOCK: u32 = 0x0802_0000;
         const STRH: u32 = 0x8008; // STRH r0, [r1]
         const LDR: u32 = 0xE591_0000; // LDR r0, [r1]
-        let thumb = |code, opcodes: &[u32]| -> u32 {
-            Setup { code, opcodes, ..THUMB }.steps().iter().sum()
+        let thumb = |code| {
+            let opcodes = &[STRH, THUMB_NOP, THUMB_NOP];
+            Setup { code, opcodes, ..THUMB }.steps()
         };
-        // On the bus: the fetch 4 bytes ahead, the store, then the fetch 6 bytes ahead, which is
-        // non-sequential, then the NOPs' other fetches.
-        assert_eq!(thumb(0x0800_0100, &[STRH, THUMB_NOP]), 3 + 1 + 5);
-        assert_eq!(thumb(BLOCK - 4, &[STRH, THUMB_NOP]), 5 + 1 + 5);
-        assert_eq!(thumb(BLOCK - 6, &[STRH, THUMB_NOP]), 3 + 1 + 5);
-        assert_eq!(
-            thumb(BLOCK - 8, &[STRH, THUMB_NOP, THUMB_NOP]),
-            3 + 1 + 5 + 5
-        );
+        // The store, then the fetch 6 bytes ahead; the NOPs fetch the halfwords after that.
+        assert_eq!(thumb(0x0800_0100), [1 + 5, 3, 3]);
+        assert_eq!(thumb(BLOCK - 4), [1 + 5, 3, 3]);
+        assert_eq!(thumb(BLOCK - 6), [1 + 5, 3, 3]);
+        assert_eq!(thumb(BLOCK - 8), [1 + 5, 5, 3]);
 
-        let arm = |code| -> u32 {
-            let opcodes = &[LDR, NOP];
-            Setup { code, opcodes, ..ARM }.steps().iter().sum()
+        let arm = |code| {
+            let opcodes = &[LDR, NOP, NOP];
+            Setup { code, opcodes, ..ARM }.steps()
         };
-        assert_eq!(arm(0x0800_0100), 6 + 2 + 8);
-        assert_eq!(arm(BLOCK - 8), 8 + 2 + 8);
-        assert_eq!(arm(BLOCK - 12), 6 + 2 + 8);
+        // The load and its internal cycle, then the fetch 12 bytes ahead.
+        assert_eq!(arm(0x0800_0100), [2 + 8, 6, 6]);
+        assert_eq!(arm(BLOCK - 8), [2 + 8, 6, 6]);
+        assert_eq!(arm(BLOCK - 12), [2 + 8, 6, 6]);
+        assert_eq!(arm(BLOCK - 16), [2 + 8, 8, 6]);
     }
 
     #[test]
     fn a_branch_near_a_128k_block_pays_for_the_block() {
         const BLOCK: u32 = 0x0802_0000;
-        let bx = |code, target| Setup { code, target, ..ARM }.step(0xE12F_FF17);
-        assert_eq!(bx(CODE, BLOCK), 1 + 8 + 6);
-        assert_eq!(bx(CODE, BLOCK - 4), 1 + 8 + 8);
-        assert_eq!(bx(CODE, BLOCK | 1), 1 + 5 + 3);
-        assert_eq!(bx(CODE, (BLOCK - 2) | 1), 1 + 5 + 5);
-        // The fetch that the branch throws away starts the block.
-        assert_eq!(bx(BLOCK - 8, 0x0800_0200), 8 + 8 + 6);
+        const BX: u32 = 0xE12F_FF17;
+        let bx = |target| Setup { target, ..ARM }.step(BX);
+        assert_eq!(bx(BLOCK), 8 + 6 + 6);
+        assert_eq!(bx(BLOCK - 4), 8 + 8 + 6);
+        assert_eq!(bx(BLOCK - 8), 8 + 6 + 8);
+        assert_eq!(bx(BLOCK - 12), 8 + 6 + 6);
+        assert_eq!(bx(BLOCK | 1), 5 + 3 + 3);
+        assert_eq!(bx((BLOCK - 2) | 1), 5 + 5 + 3);
+        assert_eq!(bx((BLOCK - 4) | 1), 5 + 3 + 5);
+        // The fetch that the branch throws away starts the block. It belongs to the instruction
+        // before the branch.
+        let discarded = Setup {
+            code: BLOCK - 12,
+            opcodes: &[NOP, BX],
+            target: 0x0800_0200,
+            ..ARM
+        };
+        assert_eq!(discarded.steps(), [8, 8 + 6 + 6]);
     }
 
     #[test]
@@ -884,14 +1117,23 @@ mod tests {
         assert_eq!(pop(BLOCK - 7), 2 + 8 + 6);
     }
 
-    /// Third window, first access faster than the second (5, 4, or 3 against 9 cycles): a store
-    /// whose fetches start a block would come to less than nothing without a lower bound.
+    /// Third window, where `WAITCNT` can make a first access faster (5, 4, or 3 cycles) than a
+    /// second one (9).
     #[test]
-    fn a_step_never_takes_less_than_a_cycle() {
-        for waitcnt in [0x0000, 0x0100, 0x0200] {
-            let code = 0x0C01_FFFC;
-            for opcode in [0x8008, 0x8808] {
-                assert!(Setup { waitcnt, code, ..THUMB }.step(opcode) >= 1);
+    fn a_fetch_after_data_can_be_faster_than_the_burst_it_ends() {
+        const BLOCK: u32 = 0x0C02_0000;
+        for (waitcnt, n) in [(0x0000, 5), (0x0100, 4), (0x0200, 3)] {
+            // Data access and internal cycle of STRH r0, [r1] and LDRH r0, [r1].
+            for (opcode, other) in [(0x8008, 1), (0x8808, 2)] {
+                let steps = |code| {
+                    let opcodes = &[THUMB_NOP, opcode, THUMB_NOP];
+                    Setup { waitcnt, code, opcodes, ..THUMB }.steps()
+                };
+                // Each step fetches 6 bytes ahead. The one at the start of the block is fast too.
+                assert_eq!(steps(BLOCK - 0x100), [9, other + n, 9]);
+                assert_eq!(steps(BLOCK - 6), [n, other + n, 9]);
+                assert_eq!(steps(BLOCK - 8), [9, other + n, 9]);
+                assert_eq!(steps(BLOCK - 10), [9, other + n, n]);
             }
         }
     }
@@ -943,11 +1185,10 @@ mod tests {
         };
         let (mut cpu, mut memory) = setup.machine();
         cpu.registers[0] = 0x0014; // 4 and 2 cycles
-        let cycles: u32 = (0..2)
-            .map(|_| cpu.step_with_cycles(&mut memory).unwrap())
-            .sum();
-        // The store's fetch at 3 cycles, the store, then a non-sequential fetch at 4.
-        assert_eq!(cycles, 3 + 1 + 4);
+        let mut step = || cpu.step_with_cycles(&mut memory).unwrap();
+        // The store, then a non-sequential fetch at 4, already with the new setting.
+        assert_eq!(step(), 1 + 4);
+        assert_eq!(step(), 2);
         assert_eq!(memory.read_u16(WAITCNT_ADDR), 0x0014);
     }
 

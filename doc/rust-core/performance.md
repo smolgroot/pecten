@@ -98,7 +98,7 @@ The prefetch buffer will let cartridge code run more instructions per frame agai
 
 ## Profile
 
-**Measured before wait states,** on 2026-12-14 on the same laptop, and not repeated since. `instruction_cycles` no longer exists: each access is now charged as it is made (`rust/src/cpu/bus.rs`).
+**Measured before wait states,** on 2026-12-14 on the same laptop, and not repeated since. `instruction_cycles` no longer exists: each data access is now charged as it is made; the internal cycle of a load and the opcode fetches follow when the instruction ends (`rust/src/cpu/bus.rs`).
 
 `arm-loop` has the lowest frame rate. This is where its time went in the native build, with `thumb-loop` for comparison:
 
