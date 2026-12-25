@@ -1543,7 +1543,9 @@ mod tests {
     /// a read is in its last one.
     #[test]
     fn a_jump_empties_and_stops_the_buffer() {
-        // The multiplies leave 1 cycle of a read. The jump is the third instruction.
+        // The second instruction leaves 1 cycle of a read, which costs the jump nothing extra. In
+        // Thumb state it is a multiply: 4 internal cycles and 1 for its fetch are 5 of two reads.
+        // In ARM state it is STMDB r1, {r0-r6} to internal work RAM: 7 + 1 are 8 of three reads.
         for (name, jump, other) in [
             ("B", 0xE001, 0),
             ("BNE, taken", 0xD101, 0),
@@ -1570,13 +1572,13 @@ mod tests {
             ("LDMIA r1, {pc}", 0xE891_8000, 2),
         ] {
             let arm = Setup {
-                opcodes: &[NOP, 0xE000_0592, jump, 0, 0, NOP],
+                opcodes: &[NOP, 0xE901_007F, jump, 0, 0, NOP],
                 target: ROM_CODE + 20,
                 ..ARM_ROM
             };
             let (mut cpu, mut memory) = arm.machine();
             let steps = [(); 4].map(|_| cpu.step_with_cycles(&mut memory).unwrap());
-            assert_eq!(steps, [8, 4 + 2, other + 8 + 6 + 6, 6], "ARM {name}");
+            assert_eq!(steps, [8, 7 + 1, other + 8 + 6 + 6, 6], "ARM {name}");
             assert_eq!(cpu.registers[15], ROM_CODE + 24, "ARM {name}");
         }
     }
