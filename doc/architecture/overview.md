@@ -164,7 +164,7 @@ The Rust crate owns simulation correctness: reading and writing memory, processi
 | `lib.rs` | `GbaCore` (frame stepping, save states) and the `wasm_bindgen` exports | [WASM Boundary](./wasm-boundary.md) |
 | `cpu/` | ARM7TDMI interpreter (`mod.rs` core state, `arm.rs`, `thumb.rs`, `alu.rs` flags and shifter, `bus.rs` memory accesses and their cycles) and HLE BIOS services (`bios_hle.rs`) | [ARM7TDMI CPU](../rust-core/thumb-cpu.md), [HLE BIOS](../rust-core/bios.md) |
 | `bios.rs` | Generated BIOS image: vectors and IRQ dispatcher | [HLE BIOS](../rust-core/bios.md) |
-| `memory/` | Bus, I/O registers, and the video clock (`mod.rs`), DMA (`dma.rs`), and timers (`timers.rs`) | [Memory Map](../rust-core/memory-map.md) |
+| `memory/` | Bus, I/O registers, and the video clock (`mod.rs`), access costs (`access.rs`), DMA (`dma.rs`), and timers (`timers.rs`) | [Memory Map](../rust-core/memory-map.md) |
 | `cartridge.rs` | Cartridge header validation | [Memory Map](../rust-core/memory-map.md) |
 | `backup.rs` | SRAM, Flash, and EEPROM save memory | [Memory Map](../rust-core/memory-map.md#cartridge-backup) |
 | `clock_chip.rs` | Cartridge clock chip and its port | [Memory Map](../rust-core/memory-map.md#cartridge-clock) |
