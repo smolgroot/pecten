@@ -7,6 +7,7 @@ mod alu;
 mod arm;
 mod bios_hle;
 mod bus;
+mod prefetch;
 #[cfg(test)]
 mod test_util;
 mod thumb;
@@ -14,6 +15,7 @@ mod thumb;
 use alu::*;
 pub(crate) use bios_hle::{affine_matrix, integer_square_root};
 use bus::CodeFetches;
+use prefetch::PrefetchBuffer;
 
 pub const ROM_BASE: u32 = 0x0800_0000;
 const EWRAM_BASE: u32 = 0x0200_0000;
@@ -206,17 +208,19 @@ pub struct ThumbCpu {
     idle_loop: Option<IdleLoop>,
     /// Cycles charged to the running instruction so far.
     cycles: u32,
-    /// Whether the running instruction has loaded data.
-    has_loaded: bool,
+    /// Internal cycles of the running instruction, which are not in `cycles` yet.
+    internal_cycles: u32,
     code_fetches: CodeFetches,
+    /// The cartridge prefetch buffer, while it runs.
+    prefetch: Option<PrefetchBuffer>,
 }
 
 // The idle-loop detector is a cache of recent execution; it restarts empty after a load. The
 // cycle count starts again with every instruction, and states are only taken between them.
 impl_state!(ThumbCpu {
     registers, cpsr, user_bank, fiq_bank, irq_bank, svc_bank, abort_bank, undefined_bank,
-    spsr_bank, halt, intr_wait_resumed,
-} skip { idle_loop, cycles, has_loaded, code_fetches });
+    spsr_bank, halt, intr_wait_resumed, prefetch,
+} skip { idle_loop, cycles, internal_cycles, code_fetches });
 
 impl ThumbCpu {
     pub(crate) fn clear_idle_loop(&mut self) {
@@ -240,8 +244,9 @@ impl ThumbCpu {
             intr_wait_resumed: false,
             idle_loop: None,
             cycles: 0,
-            has_loaded: false,
+            internal_cycles: 0,
             code_fetches: CodeFetches::Sequential,
+            prefetch: None,
         }
     }
 
@@ -319,7 +324,7 @@ impl ThumbCpu {
             memory.read_u32(faulting_pc & !3)
         };
         let side_effect_free = self.side_effect_free_instruction(opcode);
-        self.begin_instruction();
+        self.begin_instruction(memory);
         let result = if thumb {
             self.step_thumb(memory, opcode as u16)
         } else {
@@ -555,6 +560,7 @@ impl ThumbCpu {
         }
         self.registers[14] = return_address;
         self.registers[15] = vector;
+        self.prefetch = None;
     }
 
     /// Reads a User-bank register for `STM ...^`.

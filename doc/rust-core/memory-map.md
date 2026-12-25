@@ -42,7 +42,6 @@ Only code running in the BIOS reads the BIOS image; other reads return the BIOS 
 
 Approximations:
 - On hardware, a CPU access to palette RAM or VRAM takes 1 cycle more while the display is drawing from that memory. Pecten never charges it.
-- There is no prefetch buffer ([Cartridge timing](#cartridge-timing)).
 - GBATEK gives a cost for byte accesses to backup memory only. Pecten assumes that wider ones take the same, since the 8-bit bus transfers one byte.
 - The undocumented register that changes EWRAM timing has no effect.
 
@@ -63,7 +62,39 @@ In the table of costs, *B* is a backup access, *S* is a sequential ROM halfword,
 
 The reset value is 0, so a halfword in the first window takes 5 cycles, or 3 in a burst. The register is read on every cartridge access. A write of any width therefore applies from the next access, and nothing has to be recomputed after a reset or after loading a save state.
 
-**Known gap:** bit 14, which enables the prefetch buffer, reads back but does not change timing. Until [#30](https://github.com/smolgroot/pecten/issues/30), games that use the buffer run cartridge code slower than on hardware.
+Bit 14 turns the [prefetch buffer](#prefetch-buffer) on.
+
+### Prefetch buffer
+
+While `WAITCNT` bit 14 is set, the cartridge reads ahead whenever the CPU does not use its bus, and hands over those opcodes without a wait ([GBATEK](https://problemkaputt.de/gbatek.htm#gbagamepakprefetch)). The buffer (`rust/src/cpu/prefetch.rs`, driven by `bus.rs`) serves only opcode fetches from the three ROM windows. It holds up to 8 halfwords that follow the last opcode fetched. Each of its reads costs a sequential halfword at that address, priced by `access_cycles`, so the first halfword of a 128 KiB block costs a non-sequential one.
+
+| Event | Effect |
+| --- | --- |
+| Fetch, opcode fully in the buffer | 1 cycle, in ARM and Thumb state. The buffer keeps reading during it. |
+| Fetch, opcode not complete yet | The cycles left until its last halfword arrives. |
+| Fetch from any other address, or while the buffer is stopped | A normal non-sequential fetch. The buffer then starts at the next opcode. |
+| Internal cycle, or data access outside the cartridge | The buffer reads on for that many cycles. |
+| Buffer full | It pauses until an opcode is taken, then starts a new read. |
+| Data access to cartridge ROM | The buffer empties and stops. If the halfword being read was in its last cycle, the access takes 1 cycle more. |
+| Data access to backup memory | The same, without the extra cycle. |
+| Jump, exception entry, or any other write to PC | The buffer empties and stops. |
+| Bit 14 cleared | The buffer empties and stops. |
+
+DMA, halting, skipped idle loops, and BIOS services leave the buffer unchanged. Two of the rules above still apply to them: `SoftReset` writes PC, and a DMA transfer or a service can clear bit 14.
+
+The rules apply in the order in which an instruction makes its accesses ([Timing](./thumb-cpu.md#timing)).
+
+GBATEK describes neither the extra cycle nor what a jump does. Those rules come from the results that the [mGBA suite](./testing-strategy.md#mgba-suite) expects, and the model is as exact as its timing tests can observe.
+
+Assumptions and approximations:
+- That backup memory stops the buffer, and without an extra cycle, is an assumption. It shares the cartridge bus, but no test ROM covers it.
+- DMA from or to the cartridge does not disturb the buffer, although both need the same bus ([#20](https://github.com/smolgroot/pecten/issues/20)).
+- A BIOS service has no opcode fetch of its own, so the first fetch after it does not find its opcode at the start of the buffer and is non-sequential.
+- Near the end of the cartridge, the buffer reads on past `0x0DFFFFFF`, at the price of backup memory. No opcode fetch uses those reads, but one in its last cycle still adds 1 cycle to a data access to ROM.
+- The buffer notices bit 14 when the CPU fetches or starts an instruction. If DMA or a BIOS service clears the bit and sets it again before the next instruction, the buffer runs on.
+- A read that is under way when the wait states change finishes with the old ones.
+
+The buffer carries over between instructions, so save states include it. Loading refuses a state whose buffer no program could have produced. Open-bus values come from the CPU's pipeline, not from this buffer.
 
 ## Cartridge backup
 

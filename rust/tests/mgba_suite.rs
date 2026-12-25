@@ -52,7 +52,7 @@ const SUITES: [Suite; 13] = [
     Suite {
         name: "Timing tests",
         total: 2020,
-        baseline: 1090,
+        baseline: 1604,
         budget: 1000,
     },
     Suite {

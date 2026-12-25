@@ -12,7 +12,7 @@ mod clock_port;
 mod common;
 
 use common::arm_rom;
-use pecten::GbaCore;
+use pecten::{GbaCore, StateError, WAITCNT_ADDR};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// `B .`, so frames advance while devices run on the written state.
@@ -205,5 +205,171 @@ fn corrupted_clock_states_never_panic() {
         }
         let _ = core.load_state(&corrupted);
         poke_clock_port(&mut core, rng, 256);
+    });
+}
+
+/// Bits of `WAITCNT` that select wait states, and the one that turns the prefetch buffer on.
+const WAIT_STATES: u32 = 0x07FF;
+const PREFETCH: u32 = 0x4000;
+
+fn next_is_bios_call(core: &GbaCore) -> bool {
+    let pc = core.cpu.registers[15];
+    if core.cpu.is_thumb() {
+        core.memory.read_u16(pc & !1) >> 8 == 0xDF
+    } else {
+        core.memory.read_u32(pc & !3) >> 24 & 0xF == 0xF
+    }
+}
+
+/// Runs code from anywhere in the cartridge, its ends included, on registers that point into every
+/// region, while `WAITCNT` changes. The buffer is mostly on.
+#[test]
+fn random_waitcnt_values_with_the_prefetch_buffer_on_never_panic() {
+    assert_no_panics(48, |rng| {
+        let mut core = GbaCore::new();
+        core.load_rom(&random_cartridge(rng, 0x8000)).unwrap();
+        for _ in 0..512 {
+            let off = rng.below(8) == 0;
+            let waitcnt = rng.next_u32() & WAIT_STATES | if off { 0 } else { PREFETCH };
+            core.memory.write_u16(WAITCNT_ADDR, waitcnt as u16);
+            for register in &mut core.cpu.registers[..15] {
+                *register = (rng.below(16) as u32) << 24 | rng.next_u32() & 0xFFFF;
+            }
+            // One in four starts at the end of a window, where the image has run out: 0xFFFF, which
+            // Thumb state runs as the second half of BL.
+            let window = 0x0800_0000 + (rng.below(3) as u32) * 0x0200_0000;
+            let offset = match rng.below(4) {
+                0 => 0x01FF_FFF0 + rng.below(16) as u32,
+                _ => rng.below(0x8000) as u32,
+            };
+            core.cpu.registers[15] = window + offset;
+            core.cpu.cpsr = 0x1F | (rng.below(2) as u32) << 5;
+            for _ in 0..16 {
+                // BIOS services take a length from any register, so random ones run for seconds.
+                if next_is_bios_call(&core) || core.cpu.step(&mut core.memory).is_err() {
+                    break;
+                }
+            }
+            // A state from any of these points is one the core takes back.
+            if rng.below(64) == 0 {
+                let state = core.save_state();
+                core.load_state(&state).unwrap();
+            }
+        }
+    });
+}
+
+/// A running prefetch buffer as a state keeps it: a byte that says it runs, the address, the
+/// halfwords held, and the cycles left on a read.
+fn saved_buffer(address: u32, held: u8, cycles_left: u8) -> [u8; 7] {
+    let [a, b, c, d] = address.to_le_bytes();
+    [1, a, b, c, d, held, cycles_left]
+}
+
+/// A core whose prefetch buffer runs, and where a state of it keeps the [`saved_buffer`].
+fn core_with_running_buffer() -> (GbaCore, usize) {
+    let mut core = GbaCore::new();
+    core.load_rom(&arm_rom(&[
+        0xE1A0_0000, // loop: NOP
+        0xE1A0_0000, // NOP
+        0xE0A7_6590, // UMLAL r6, r7, r0, r5 (6 internal cycles)
+        0xEAFF_FFFB, // B loop
+    ]))
+    .unwrap();
+    core.memory.write_u16(WAITCNT_ADDR, PREFETCH as u16);
+    core.cpu.registers[5] = 0x7FFF_FFFF;
+    core.cpu.run_steps(&mut core.memory, 4).unwrap(); // the entry branch, the NOPs, the UMLAL
+
+    // The multiply waited 6 cycles for two reads of 3. Its fetch, the next opcode but two, took a
+    // cycle of the next read.
+    let next = core.cpu.registers[15] + 12;
+    let buffer = saved_buffer(next, 0, 2);
+    let state = core.save_state();
+    let mut found = (0..400).filter(|&offset| state[offset..].starts_with(&buffer));
+    let offset = found.next().expect("the state holds the buffer");
+    assert_eq!(found.next(), None);
+    (core, offset)
+}
+
+#[test]
+fn states_with_an_impossible_prefetch_buffer_are_refused() {
+    let (mut core, offset) = core_with_running_buffer();
+    let state = core.save_state();
+    let mut load = |address: u32, held: u8, cycles_left: u8| {
+        let mut changed = state.clone();
+        let buffer = saved_buffer(address, held, cycles_left);
+        changed[offset..offset + buffer.len()].copy_from_slice(&buffer);
+        let result = core.load_state(&changed);
+        if result.is_err() {
+            assert!(core.save_state() == state, "a refused state changes nothing");
+        } else {
+            core.load_state(&state).unwrap();
+        }
+        result
+    };
+    const ROM: u32 = 0x0800_0100;
+    for (address, held, cycles_left) in [
+        (ROM, 0, 3),
+        (ROM, 7, 1),
+        (ROM, 8, 0),
+        (0x0A00_0100, 0, 5),
+        (0x0C00_0100, 0, 9),
+        (0x0802_0000, 0, 9), // a 128 KiB block, whose first halfword is non-sequential
+        (0x0801_FFFE, 1, 9),
+        (0x0E00_0000, 0, 9), // after the last opcode of the cartridge
+    ] {
+        let case = format!("{address:#010X}, {held}, {cycles_left}");
+        assert_eq!(load(address, held, cycles_left), Ok(()), "{case}");
+    }
+    for (address, held, cycles_left) in [
+        (ROM + 1, 0, 3), // between two halfwords
+        (0, 0, 1),       // outside cartridge ROM
+        (0x0300_0100, 0, 1),
+        (0x0800_0000, 0, 3), // no opcode in ROM comes before it
+        (0x0E00_0002, 0, 5),
+        (u32::MAX - 1, 0, 1),
+        (ROM, 9, 0), // more than it can hold
+        (ROM, 255, 1),
+        (ROM, 8, 1), // a full buffer does not read
+        (ROM, 0, 0), // one with space always does
+        (ROM, 0, 4), // longer than any setting makes a read
+        (0x0A00_0100, 0, 6),
+        (0x0C00_0100, 0, 10),
+        (0x0802_0000, 0, 10),
+        (ROM, 3, 255),
+    ] {
+        assert_eq!(
+            load(address, held, cycles_left),
+            Err(StateError::Invalid("prefetch buffer")),
+            "{address:#010X}, {held}, {cycles_left}"
+        );
+    }
+}
+
+/// The buffer is a few bytes of a large state, so this corrupts only those.
+#[test]
+fn corrupted_prefetch_buffer_states_never_panic() {
+    let (source, offset) = core_with_running_buffer();
+    let state = source.save_state();
+    assert_no_panics(512, |rng| {
+        let mut core = source.clone();
+        let mut corrupted = state.clone();
+        let buffer = &mut corrupted[offset..offset + saved_buffer(0, 0, 0).len()];
+        if rng.below(2) == 0 {
+            for _ in 0..1 + rng.below(3) {
+                buffer[rng.below(buffer.len())] = rng.next_u64() as u8;
+            }
+        } else {
+            // Values near the limits, most of which are accepted.
+            let window = 0x0800_0000 + (rng.below(3) as u32) * 0x0200_0000;
+            let block = rng.below(0x100) as u32 * 0x2_0000;
+            let address = window + block + 0x100 - 2 * rng.below(0x100) as u32;
+            let (held, cycles_left) = (rng.below(10) as u8, rng.below(11) as u8);
+            buffer.copy_from_slice(&saved_buffer(address, held, cycles_left));
+        }
+        let _ = core.load_state(&corrupted);
+        let waitcnt = PREFETCH | rng.next_u32() & WAIT_STATES;
+        core.memory.write_u16(WAITCNT_ADDR, waitcnt as u16);
+        run_frames(&mut core, rng);
     });
 }

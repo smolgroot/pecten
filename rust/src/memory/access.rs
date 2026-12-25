@@ -8,6 +8,14 @@ pub enum AccessWidth {
     Word,
 }
 
+impl AccessWidth {
+    /// Transfers that the access takes on a 16-bit bus.
+    #[inline(always)]
+    pub fn halfwords(self) -> u8 {
+        if self == Self::Word { 2 } else { 1 }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccessKind {
     NonSequential,
@@ -40,35 +48,62 @@ const ROM_HALFWORD_CYCLES: [[[u8; 2]; 8]; 3] = {
     table
 };
 
+/// See [`MemoryMap::access_cycles`]. `waitcnt` is only called for a cartridge access.
+#[inline(always)]
+fn cycles_under(
+    waitcnt: impl Fn() -> u16,
+    address: u32,
+    width: AccessWidth,
+    kind: AccessKind,
+) -> u32 {
+    let halfwords = u32::from(width.halfwords());
+    match address >> 24 {
+        0x02 => 3 * halfwords,
+        0x05 | 0x06 => halfwords,
+        region @ 0x08..=0x0D => {
+            let window = (region as usize - 0x08) / 2;
+            let field = (waitcnt() >> (2 + 3 * window)) & 7;
+            let [non_sequential, sequential] =
+                ROM_HALFWORD_CYCLES[window][usize::from(field)].map(u32::from);
+            let starts_burst = kind == AccessKind::NonSequential || address & ROM_BLOCK_MASK == 0;
+            let first = if starts_burst { non_sequential } else { sequential };
+            first + (halfwords - 1) * sequential
+        }
+        // An 8-bit bus that transfers one byte. GBATEK gives the cost of a byte access only;
+        // that wide accesses take the same is an assumption.
+        0x0E | 0x0F => u32::from(FIRST_ACCESS_CYCLES[usize::from(waitcnt() & 3)]),
+        _ => 1,
+    }
+}
+
+/// The most cycles a sequential halfword takes at `address` under any wait-state setting.
+pub(crate) fn slowest_sequential_halfword(address: u32) -> u32 {
+    (0..1 << 11)
+        .map(|waitcnt| {
+            cycles_under(|| waitcnt, address, AccessWidth::Halfword, AccessKind::Sequential)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 impl MemoryMap {
     /// Cycles of one CPU access to `address`, wait states included. This is the only place that
-    /// prices an access: every opcode fetch and data access of the CPU goes through it, and DMA,
-    /// BIOS services, and host reads do not.
+    /// applies wait states. Every data access of the CPU is priced here, and so is every opcode
+    /// fetch, except one that the prefetch buffer serves: that costs what is left of the buffer's
+    /// own reads, which are priced here. DMA, BIOS services, and host reads are not.
     ///
     /// External work RAM, palette RAM, VRAM, and cartridge ROM have a 16-bit bus, so a word takes
     /// two accesses (GBATEK, "GBA Memory Map"). The cartridge follows `WAITCNT` (GBATEK, "GBA
     /// System Control"), which is read on every access so that no derived value can go stale.
     #[inline(always)]
     pub fn access_cycles(&self, address: u32, width: AccessWidth, kind: AccessKind) -> u32 {
-        let halfwords = if width == AccessWidth::Word { 2 } else { 1 };
-        match address >> 24 {
-            0x02 => 3 * halfwords,
-            0x05 | 0x06 => halfwords,
-            region @ 0x08..=0x0D => {
-                let window = (region as usize - 0x08) / 2;
-                let field = (self.waitcnt() >> (2 + 3 * window)) & 7;
-                let [non_sequential, sequential] =
-                    ROM_HALFWORD_CYCLES[window][usize::from(field)].map(u32::from);
-                let starts_burst =
-                    kind == AccessKind::NonSequential || address & ROM_BLOCK_MASK == 0;
-                let first = if starts_burst { non_sequential } else { sequential };
-                first + (halfwords - 1) * sequential
-            }
-            // An 8-bit bus that transfers one byte. GBATEK gives the cost of a byte access only;
-            // that wide accesses take the same is an assumption.
-            0x0E | 0x0F => u32::from(FIRST_ACCESS_CYCLES[usize::from(self.waitcnt() & 3)]),
-            _ => 1,
-        }
+        cycles_under(|| self.waitcnt(), address, width, kind)
+    }
+
+    /// Whether `WAITCNT` turns the cartridge prefetch buffer on.
+    #[inline(always)]
+    pub fn prefetch_enabled(&self) -> bool {
+        self.waitcnt() & (1 << 14) != 0
     }
 
     #[inline(always)]
