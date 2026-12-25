@@ -1646,6 +1646,40 @@ mod tests {
         assert_eq!(cpu.step_with_cycles(&mut memory).unwrap(), 5 + 1 + 5);
     }
 
+    /// `RegisterRamReset` clears the bit with the flag for other registers. With the one for sound,
+    /// the buffer still runs after the service.
+    #[test]
+    fn a_bios_service_that_clears_the_prefetch_bit_empties_and_stops_the_buffer() {
+        // The second instruction leaves 1 cycle of a read. In Thumb state it is a multiply: 4
+        // internal cycles and 1 for its fetch are 5 of two reads. In ARM state it is an STMIA of 7
+        // words to internal work RAM: 7 + 1 are 8 of three reads. The service takes no cycle from
+        // the buffer. If that still runs, the LDRH r0, [r7] from ROM pays 1 more than its 5, 1
+        // internal, and a non-sequential fetch.
+        for (flags, waitcnt, extra) in [(0x80, 0, 0), (0x40, PREFETCH, 1)] {
+            for (setup, opcodes, fetch) in [
+                (THUMB_ROM, [THUMB_NOP, 0x4355, 0xDF01, 0x8838], 5),
+                (ARM_ROM, [NOP, 0xE881_007F, 0xEF01_0000, 0xE1D7_00B0], 5 + 3),
+            ] {
+                let setup = Setup {
+                    opcodes: &opcodes,
+                    target: 0x0800_0300,
+                    ..setup
+                };
+                let (mut cpu, mut memory) = setup.machine();
+                cpu.run_steps(&mut memory, 2).unwrap();
+                cpu.registers[0] = flags;
+                cpu.step(&mut memory).unwrap(); // the service
+                assert_eq!(memory.read_u16(WAITCNT_ADDR), waitcnt);
+                assert_eq!(
+                    cpu.step_with_cycles(&mut memory).unwrap(),
+                    extra + 5 + 1 + fetch,
+                    "{:?}, flags {flags:#04X}",
+                    setup.state
+                );
+            }
+        }
+    }
+
     /// Copies one halfword at the next step.
     fn start_dma3(memory: &mut MemoryMap, source: u32, destination: u32) {
         let dma3 = crate::memory::DMA0_ADDR + 3 * 12;
