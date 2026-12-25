@@ -1,4 +1,5 @@
 use super::*;
+use crate::memory::AccessKind;
 
 impl ThumbCpu {
     pub(super) fn unsupported_arm(address: u32, opcode: u32) -> CpuError {
@@ -64,7 +65,7 @@ impl ThumbCpu {
                 self.registers[14] = address.wrapping_add(4);
             }
             let offset = sign_extend(opcode & 0x00FF_FFFF, 24) << 2;
-            self.registers[15] = address.wrapping_add(8).wrapping_add(offset);
+            self.write_pc(address.wrapping_add(8).wrapping_add(offset));
             return Ok(());
         }
 
@@ -102,6 +103,9 @@ impl ThumbCpu {
                 cpu.registers[register]
             }
         };
+        if register_shift {
+            self.charge_internal(1);
+        }
         let carry_in = self.cpsr & FLAG_C != 0;
         let (operand, shifter_carry) = if immediate {
             let rotation = ((opcode >> 8) & 0xF) * 2;
@@ -201,7 +205,9 @@ impl ThumbCpu {
             return Err(Self::unsupported_arm(address, opcode));
         }
 
-        let mut result = self.registers[operands[0]].wrapping_mul(self.registers[operands[1]]);
+        let multiplier = self.registers[operands[1]];
+        self.charge_internal(multiply_array_cycles(multiplier, true) + u32::from(accumulate));
+        let mut result = self.registers[operands[0]].wrapping_mul(multiplier);
         if accumulate {
             result = result.wrapping_add(self.registers[operands[2]]);
         }
@@ -227,6 +233,7 @@ impl ThumbCpu {
 
         let left = self.registers[multiplicand];
         let right = self.registers[multiplier];
+        self.charge_internal(1 + multiply_array_cycles(right, signed) + u32::from(accumulate));
         let mut product = if signed {
             (i64::from(left as i32) * i64::from(right as i32)) as u64
         } else {
@@ -263,12 +270,12 @@ impl ThumbCpu {
         let transfer_address = self.registers[base];
         let value = self.registers[source];
         let loaded = if byte_transfer {
-            let loaded = u32::from(memory.read_u8(transfer_address));
-            memory.write_u8(transfer_address, value as u8);
+            let loaded = self.read_byte(memory, transfer_address);
+            self.write_byte(memory, transfer_address, value);
             loaded
         } else {
-            let loaded = load_word(memory, transfer_address);
-            memory.write_u32(transfer_address & !3, value);
+            let loaded = self.load_word(memory, transfer_address);
+            self.write_word(memory, transfer_address, value, AccessKind::NonSequential);
             loaded
         };
         self.registers[destination] = loaded;
@@ -369,9 +376,9 @@ impl ThumbCpu {
 
         if load {
             let value = if byte_transfer {
-                u32::from(memory.read_u8(transfer_address))
+                self.read_byte(memory, transfer_address)
             } else {
-                load_word(memory, transfer_address)
+                self.load_word(memory, transfer_address)
             };
             // Base writeback happens first, so a load into the base register wins.
             if writes_back {
@@ -385,9 +392,9 @@ impl ThumbCpu {
                 self.registers[destination]
             };
             if byte_transfer {
-                memory.write_u8(transfer_address, value as u8);
+                self.write_byte(memory, transfer_address, value);
             } else {
-                memory.write_u32(transfer_address & !3, value);
+                self.write_word(memory, transfer_address, value, AccessKind::NonSequential);
             }
             if writes_back {
                 self.registers[base_register] = adjusted_base;
@@ -433,9 +440,9 @@ impl ThumbCpu {
 
         if load {
             let value = match (signed, halfword) {
-                (false, true) => load_halfword(memory, transfer_address),
-                (true, false) => load_signed_byte(memory, transfer_address),
-                (true, true) => load_signed_halfword(memory, transfer_address),
+                (false, true) => self.load_halfword(memory, transfer_address),
+                (true, false) => self.load_signed_byte(memory, transfer_address),
+                (true, true) => self.load_signed_halfword(memory, transfer_address),
                 (false, false) => unreachable!(),
             };
             if writes_back {
@@ -448,7 +455,7 @@ impl ThumbCpu {
             } else {
                 self.registers[destination]
             };
-            memory.write_u16(transfer_address & !1, value as u16);
+            self.write_halfword(memory, transfer_address, value);
             if writes_back {
                 self.registers[base_register] = adjusted_base;
             }
@@ -496,6 +503,7 @@ impl ThumbCpu {
             base.wrapping_sub(span)
         };
 
+        let mut access = AccessKind::NonSequential;
         if load {
             // Writeback first: if the base is also loaded, the loaded value wins (ARMv4).
             if writeback {
@@ -505,14 +513,13 @@ impl ThumbCpu {
                 if register_list & (1 << register) == 0 {
                     continue;
                 }
-                let value = memory.read_u32(transfer_address & !3);
+                let value = self.read_word(memory, transfer_address, access);
+                access = AccessKind::Sequential;
                 if register == 15 {
-                    self.registers[15] = value;
                     if restores_cpsr {
                         self.restore_cpsr_from_spsr();
                     }
-                    let alignment = if self.is_thumb() { !1 } else { !3 };
-                    self.registers[15] &= alignment;
+                    self.write_pc(value);
                 } else if user_bank_transfer {
                     self.write_user_register(register, value);
                 } else {
@@ -536,7 +543,8 @@ impl ThumbCpu {
                 } else {
                     self.registers[register]
                 };
-                memory.write_u32(transfer_address & !3, value);
+                self.write_word(memory, transfer_address, value, access);
+                access = AccessKind::Sequential;
                 transfer_address = transfer_address.wrapping_add(4);
             }
             if writeback {
@@ -549,11 +557,7 @@ impl ThumbCpu {
     /// Writes a data-processing or load result, aligning PC for the current state.
     pub(super) fn write_register_or_pc(&mut self, register: usize, value: u32) {
         if register == 15 {
-            self.registers[15] = if self.is_thumb() {
-                value & !1
-            } else {
-                value & !3
-            };
+            self.write_pc(value);
         } else {
             self.registers[register] = value;
         }
@@ -562,11 +566,10 @@ impl ThumbCpu {
     pub(super) fn branch_exchange(&mut self, target: u32) {
         if target & 1 != 0 {
             self.cpsr |= CPSR_THUMB;
-            self.registers[15] = target & !1;
         } else {
             self.cpsr &= !CPSR_THUMB;
-            self.registers[15] = target & !3;
         }
+        self.write_pc(target);
     }
 }
 

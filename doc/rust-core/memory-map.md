@@ -1,6 +1,6 @@
 # Memory Map
 
-`MemoryMap` (`rust/src/memory/`, with DMA in `dma.rs` and timers in `timers.rs`) decodes every CPU and DMA access to the GBA's memory regions, I/O registers, and cartridge.
+`MemoryMap` (`rust/src/memory/`, with access costs in `access.rs`, DMA in `dma.rs`, and timers in `timers.rs`) decodes every CPU and DMA access to the GBA's memory regions, I/O registers, and cartridge.
 
 ## Regions
 
@@ -21,9 +21,49 @@
 
 Video memory has a 16-bit bus. A byte store to palette RAM, or to background VRAM (`0x06000000`-`0x0600FFFF` in tile modes, up to `0x06013FFF` in bitmap modes 3-5), writes the byte to both halves of the halfword. Byte stores to OBJ VRAM and OAM are ignored.
 
-Each cartridge ROM window (`0x08000000`, `0x0A000000`, `0x0C000000`) maps the loaded image at offset zero, and reads past the image return `0xFF`. Images are limited to 32 MiB. ROM writes are ignored, except at the [clock port](#cartridge-clock), and the ROM bytes are never modified. Cartridge wait states are not modeled.
+Each cartridge ROM window (`0x08000000`, `0x0A000000`, `0x0C000000`) maps the loaded image at offset zero, and reads past the image return `0xFF`. Images are limited to 32 MiB. ROM writes are ignored, except at the [clock port](#cartridge-clock), and the ROM bytes are never modified. `WAITCNT` sets how long an access takes ([Cartridge timing](#cartridge-timing)).
 
 Only code running in the BIOS reads the BIOS image; other reads return the BIOS latch, the last opcode fetched from it ([HLE BIOS](./bios.md#generated-image)). Unmapped addresses return the opcode the CPU prefetched last (open bus), as [GBATEK](https://problemkaputt.de/gbatek.htm#gbaunpredictablethings) describes. In Thumb code running from IWRAM, the half that keeps the old bus value is approximated by the halfword at `pc + 2`.
+
+## Access costs
+
+`MemoryMap::access_cycles` (`rust/src/memory/access.rs`) gives the cycles of one CPU access, for opcode fetches and data. The values are totals from the [GBATEK memory map](https://problemkaputt.de/gbatek.htm#gbamemorymap) and hold at mirrored addresses too:
+
+| Region | 8-bit | 16-bit | 32-bit |
+| --- | ---: | ---: | ---: |
+| BIOS, IWRAM, I/O, OAM | 1 | 1 | 1 |
+| Palette, VRAM | 1 | 1 | 2 |
+| EWRAM | 3 | 3 | 6 |
+| Unmapped addresses | 1 | 1 | 1 |
+| Cartridge ROM | *A* | *A* | *A* + *S* |
+| Cartridge backup | *B* | *B* | *B* |
+
+*A*, *S*, and *B* follow `WAITCNT` ([below](#cartridge-timing)). EWRAM, palette, VRAM, and cartridge ROM have a 16-bit bus, so a word takes two accesses. [Timing](./thumb-cpu.md#timing) describes how an instruction adds up its accesses.
+
+Approximations:
+- On hardware, a CPU access to palette RAM or VRAM takes 1 cycle more while the display is drawing from that memory. Pecten never charges it.
+- There is no prefetch buffer ([Cartridge timing](#cartridge-timing)).
+- GBATEK gives a cost for byte accesses to backup memory only. Pecten assumes that wider ones take the same, since the 8-bit bus transfers one byte.
+- The undocumented register that changes EWRAM timing has no effect.
+
+DMA does not use these costs ([DMA](#dma)).
+
+### Cartridge timing
+
+An access takes 1 cycle plus the wait states that `WAITCNT` (`0x04000204`) selects ([GBATEK](https://problemkaputt.de/gbatek.htm#gbasystemcontrol)). Each ROM window has its own setting:
+
+| Region | Non-sequential: bits | Wait states for 0, 1, 2, 3 | Sequential: bit | Wait states for 0, 1 |
+| --- | --- | --- | --- | --- |
+| Backup memory | 0-1 | 4, 3, 2, 8 | none | same as non-sequential |
+| ROM at `0x08000000` | 2-3 | 4, 3, 2, 8 | 4 | 2, 1 |
+| ROM at `0x0A000000` | 5-6 | 4, 3, 2, 8 | 7 | 4, 1 |
+| ROM at `0x0C000000` | 8-9 | 4, 3, 2, 8 | 10 | 8, 1 |
+
+In the table of costs, *B* is a backup access, *S* is a sequential ROM halfword, and *A* is a ROM halfword of the access's own kind. The second half of a word is always sequential. The first access in each 128 KiB block of ROM is always non-sequential.
+
+The reset value is 0, so a halfword in the first window takes 5 cycles, or 3 in a burst. The register is read on every cartridge access. A write of any width therefore applies from the next access, and nothing has to be recomputed after a reset or after loading a save state.
+
+**Known gap:** bit 14, which enables the prefetch buffer, reads back but does not change timing. Until [#30](https://github.com/smolgroot/pecten/issues/30), games that use the buffer run cartridge code slower than on hardware.
 
 ## Cartridge backup
 

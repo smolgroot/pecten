@@ -623,9 +623,12 @@ mod tests {
 
         assert_eq!(core.memory.vblanks_started(), 1);
         let vblank_start = VISIBLE_SCANLINES * CYCLES_PER_SCANLINE;
+        // About 25 ARM instructions run from the BIOS dispatcher, the handler, and the rest of the
+        // loop, and each fetch from the cartridge takes 6 or 8 cycles.
+        let late = core.memory.frame_cycle() - vblank_start;
         assert!(
-            core.memory.frame_cycle() - vblank_start < 100,
-            "the loop exits right after the VBlank interrupt"
+            late < 200,
+            "the loop exits right after the VBlank interrupt, not {late} cycles later"
         );
     }
 
