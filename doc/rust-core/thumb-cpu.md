@@ -103,14 +103,15 @@ An instruction costs its data accesses, then its internal cycles, then the opcod
 DMA, BIOS services, open-bus values, rendering, and host reads are not CPU accesses and are not charged there.
 
 How the opcode fetches are charged:
-- The fetch that runs alongside an instruction is charged to the instruction before it. Time advances only after a whole instruction, so a timer read then sees every fetch that hardware makes before it.
+- The fetch that runs alongside an instruction is charged to the instruction before it.
 - An instruction that does not jump pays for one fetch, at the address the pipeline reaches next: 12 bytes ahead in ARM state, 6 in Thumb state. It is priced after the instruction runs, so a store to `WAITCNT` already changes it.
 - That fetch is non-sequential after a data access or an internal cycle, and sequential otherwise. The table above shows the ARM manual's view, where the fetch after an internal cycle is sequential. On the cartridge bus the burst has ended by then ([GBATEK](https://problemkaputt.de/gbatek.htm#gbagamepakprefetch), "Prefetch Disable Bug"). The mGBA suite confirms this rule for loads, stores, and multiplies. It does not test register-specified shifts, `SWP`, or loads into PC.
-- A write to PC pays for the three fetches that refill the pipeline, at the target and in the target's state: one non-sequential and two sequential. The fetch that the jump throws away was charged to the instruction before it.
+- A write to PC pays for three fetches at the target, in the target's state: one non-sequential and two sequential. Two refill the pipeline, and the third is the one after them. The fetch that the jump throws away was charged to the instruction before it.
 - The internal cycle of a load comes after all its data accesses.
+- A BIOS service pays for no following fetch, because its estimate covers it.
 
 Nothing is owed to the next instruction, so save states hold no timing state.
 
-Time advances after the whole instruction, so its accesses to I/O all see the state from before it.
+Time advances only after a whole instruction, so its accesses to I/O all see the state from before it. A timer read therefore counts every fetch that hardware makes before it, because those were charged to earlier instructions.
 
-Exception entry takes 3 cycles, which cover the refill at the vector. The interrupted instruction has already paid for the fetch after it. BIOS call costs are listed in [HLE BIOS](./bios.md#timing).
+Exception entry takes 3 cycles, which cover the three fetches at the vector. The interrupted instruction has already paid for the fetch after it. BIOS call costs are listed in [HLE BIOS](./bios.md#timing).
