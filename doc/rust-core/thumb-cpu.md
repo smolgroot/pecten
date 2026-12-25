@@ -79,7 +79,7 @@ Every path that returns `UnsupportedArmInstruction`/`UnsupportedInstruction` was
 
 ## Timing
 
-An instruction costs the sum of the accesses it makes and its internal cycles. `bus.rs` charges each one as it happens, following the ARM7TDMI access sequence of non-sequential (N), sequential (S), and internal (I) cycles:
+An instruction costs its data accesses, then its internal cycles, then the opcode fetch that follows them. `bus.rs` charges them in that order, following the ARM7TDMI access sequence of non-sequential (N), sequential (S), and internal (I) cycles:
 
 | Instruction | Cycles |
 | --- | --- |
@@ -96,18 +96,21 @@ An instruction costs the sum of the accesses it makes and its internal cycles. `
 
 *m* is 1 to 4, from the multiplier's early termination. An empty register list transfers one word, PC.
 
-`MemoryMap::access_cycles` (`rust/src/memory/access.rs`) prices every access from its address, width, and N or S kind. It is the only place that does. The table holds when every access takes 1 cycle, as in internal work RAM. In external work RAM, palette RAM, VRAM, and the cartridge, each N or S takes the [cost of the region](./memory-map.md#access-costs), for opcode fetches and data alike. A refill is priced at the target: a `BX` from internal work RAM to ARM code in external work RAM takes 1 + 6 + 6 cycles.
+`MemoryMap::access_cycles` (`rust/src/memory/access.rs`) prices every access from its address, width, and N or S kind. It is the only place that does. The table holds when every access takes 1 cycle, as in internal work RAM. In external work RAM, palette RAM, VRAM, and the cartridge, each N or S takes the [cost of the region](./memory-map.md#access-costs), for opcode fetches and data alike. A refill is priced at the target: a `BX` from internal work RAM to ARM code in external work RAM takes 6 + 6 + 6 cycles.
 
 **Not modeled:** there is no prefetch buffer (TIME-03, [Cartridge timing](./memory-map.md#cartridge-timing)). Accesses to palette RAM and VRAM never wait for the display, although hardware adds a cycle while it is drawing from that memory.
 
 DMA, BIOS services, open-bus values, rendering, and host reads are not CPU accesses and are not charged there.
 
 How the opcode fetches are charged:
-- Each instruction pays for one sequential fetch, at the address the pipeline has reached: 8 bytes ahead in ARM state, 4 in Thumb state. It is priced before the instruction runs, so a store to `WAITCNT` does not change it.
-- A write to PC adds the two fetches that refill the pipeline, at the target and in the target's state.
-- After a data access or an internal cycle, the next fetch is non-sequential. The instruction that broke the burst pays the difference from a sequential fetch, priced at the address of that next fetch: 12 bytes ahead in ARM state, 6 in Thumb state. Nothing is owed to the next instruction, so save states hold no timing state. The table above shows the ARM manual's view, where the fetch after an internal cycle is sequential. On the cartridge bus the burst has ended by then ([GBATEK](https://problemkaputt.de/gbatek.htm#gbagamepakprefetch), "Prefetch Disable Bug"). A load into PC is the exception and follows the ARM manual. The mGBA suite confirms this rule for loads, stores, and multiplies. It does not test register-specified shifts, `SWP`, or loads into PC.
-- A step takes at least 1 cycle. `WAITCNT` can make a sequential access slower than a non-sequential one. If a Thumb instruction with a data access or an internal cycle then meets the start of a 128 KiB block, the difference can exceed the rest of its cost, and the lower bound charges a few cycles too many.
+- The fetch that runs alongside an instruction is charged to the instruction before it. Time advances only after a whole instruction, so a timer read then sees every fetch that hardware makes before it.
+- An instruction that does not jump pays for one fetch, at the address the pipeline reaches next: 12 bytes ahead in ARM state, 6 in Thumb state. It is priced after the instruction runs, so a store to `WAITCNT` already changes it.
+- That fetch is non-sequential after a data access or an internal cycle, and sequential otherwise. The table above shows the ARM manual's view, where the fetch after an internal cycle is sequential. On the cartridge bus the burst has ended by then ([GBATEK](https://problemkaputt.de/gbatek.htm#gbagamepakprefetch), "Prefetch Disable Bug"). The mGBA suite confirms this rule for loads, stores, and multiplies. It does not test register-specified shifts, `SWP`, or loads into PC.
+- A write to PC pays for the three fetches that refill the pipeline, at the target and in the target's state: one non-sequential and two sequential. The fetch that the jump throws away was charged to the instruction before it.
+- The internal cycle of a load comes after all its data accesses.
+
+Nothing is owed to the next instruction, so save states hold no timing state.
 
 Time advances after the whole instruction, so its accesses to I/O all see the state from before it.
 
-Exception entry takes 3 cycles. BIOS call costs are listed in [HLE BIOS](./bios.md#timing).
+Exception entry takes 3 cycles, which cover the refill at the vector. The interrupted instruction has already paid for the fetch after it. BIOS call costs are listed in [HLE BIOS](./bios.md#timing).
