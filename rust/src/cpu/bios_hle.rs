@@ -72,6 +72,8 @@ impl ThumbCpu {
         let entry = if enters_ewram { EWRAM_BASE } else { ROM_BASE };
         self.registers[14] = entry;
         self.registers[15] = entry;
+        // Other services leave the prefetch buffer alone, but any write to PC empties it.
+        self.prefetch = None;
         self.halt = None;
         self.intr_wait_resumed = false;
         self.idle_loop = None;

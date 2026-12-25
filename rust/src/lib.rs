@@ -29,7 +29,7 @@ use wasm_bindgen::prelude::*;
 
 const STATE_MAGIC: &[u8; 8] = b"GBAWSTAT";
 /// Bump when the serialized layout changes; older states are then rejected, not misread.
-const STATE_VERSION: u32 = 2;
+const STATE_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GbaError {

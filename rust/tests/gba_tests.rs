@@ -220,6 +220,49 @@ fn save_state_restored_in_a_new_core_replays_with_its_cartridge_timing() {
     assert!(count_after_five_frames(&mut slower) < original.cpu.registers[0]);
 }
 
+/// The prefetch buffer carries over between instructions. This saves a state at every point of a
+/// loop, so the buffer is empty in some, partly filled in others, and in the middle of a read.
+#[test]
+fn a_state_taken_while_the_prefetch_buffer_fills_replays_identically() {
+    let rom = common::arm_rom(&[
+        0xE3A0_1301, // MOV r1, #0x04000000
+        0xE281_1F81, // ADD r1, r1, #0x204
+        0xE3A0_2901, // MOV r2, #0x4000            (prefetch on, reset wait states)
+        0xE1C1_20B0, // STRH r2, [r1]              (WAITCNT)
+        0xE3A0_3405, // MOV r3, #0x05000000
+        0xE3E0_5102, // MVN r5, #0x80000000        (a slow multiplier)
+        0xE280_0001, // loop: ADD r0, r0, #1
+        0xE0A7_6590, // UMLAL r6, r7, r0, r5       (6 internal cycles)
+        0xE1C3_00B0, // STRH r0, [r3]              (show the count as the backdrop color)
+        0xEAFF_FFFB, // B loop
+    ]);
+    const SETUP_STEPS: u32 = 7; // the entry branch and six instructions
+    let next_steps = |core: &mut GbaCore| {
+        [(); 8].map(|_| core.cpu.step_with_cycles(&mut core.memory).unwrap())
+    };
+    for steps in SETUP_STEPS..SETUP_STEPS + 8 {
+        let mut original = GbaCore::new();
+        original.load_rom(&rom).unwrap();
+        original.cpu.run_steps(&mut original.memory, steps).unwrap();
+        let state = original.save_state();
+        let mut restored = GbaCore::new();
+        restored.load_rom(&rom).unwrap();
+        restored.load_state(&state).unwrap();
+
+        assert_eq!(
+            next_steps(&mut restored),
+            next_steps(&mut original),
+            "cycles after a state taken at step {steps}"
+        );
+        assert!(
+            record(&mut restored, 3) == record(&mut original, 3),
+            "frames or audio after a state taken at step {steps}"
+        );
+        assert_eq!(restored.cpu.registers, original.cpu.registers);
+        assert!(restored.save_state() == original.save_state(), "step {steps}");
+    }
+}
+
 #[test]
 fn a_state_with_the_reset_timing_replaces_a_faster_one() {
     let rom = counting_rom(0x14);
@@ -313,16 +356,23 @@ fn save_state_errors_leave_the_running_core_unchanged() {
         Err(StateError::Truncated)
     );
     assert_eq!(core.load_state(b"not a state"), Err(StateError::NotAState));
-    // Version 1 states have no BIOS latch.
-    let mut previous = state.clone();
-    previous[8..12].copy_from_slice(&1u32.to_le_bytes());
-    assert_eq!(
-        core.load_state(&previous),
-        Err(StateError::UnsupportedVersion {
-            found: 1,
-            supported: 2
-        })
-    );
+    // Version 1 states have no BIOS latch, and version 2 states no prefetch buffer.
+    for found in [1u32, 2] {
+        let mut previous = state.clone();
+        previous[8..12].copy_from_slice(&found.to_le_bytes());
+        let error = core.load_state(&previous).unwrap_err();
+        assert_eq!(
+            error,
+            StateError::UnsupportedVersion {
+                found,
+                supported: 3
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("save state version {found} is not supported (this build reads version 3)")
+        );
+    }
     let mut future = state.clone();
     future[8..12].copy_from_slice(&99u32.to_le_bytes());
     assert!(matches!(
