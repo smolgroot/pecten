@@ -1,5 +1,6 @@
-//! The CPU's side of the bus: data accesses, internal cycles, and opcode fetches, each charged to
-//! the running instruction as it is made.
+//! The CPU's side of the bus. Data accesses and most internal cycles are charged to the running
+//! instruction as they are made; the internal cycle of a load and the opcode fetches that follow
+//! are charged when the instruction ends.
 
 use super::*;
 use crate::memory::{AccessKind, AccessWidth};
@@ -12,7 +13,7 @@ pub(super) enum CodeFetches {
     /// One after a data access or an internal cycle. The ARM7TDMI marks some of these as
     /// sequential, but on the cartridge bus the burst has ended (GBATEK, "Prefetch Disable Bug").
     NonSequential,
-    /// Three that refill the pipeline at the new program counter.
+    /// Three at the new program counter: two that refill the pipeline, and the one after them.
     Refill,
     /// None: the cost of a BIOS service covers everything.
     BiosService,
@@ -55,7 +56,7 @@ impl ThumbCpu {
         width: AccessWidth,
         kind: AccessKind,
     ) {
-        self.loads = true;
+        self.has_loaded = true;
         self.charge_data(memory, address, width, kind);
     }
 
@@ -80,7 +81,7 @@ impl ThumbCpu {
     #[inline(always)]
     pub(super) fn begin_instruction(&mut self) {
         self.cycles = 0;
-        self.loads = false;
+        self.has_loaded = false;
         self.code_fetches = CodeFetches::Sequential;
     }
 
@@ -93,24 +94,27 @@ impl ThumbCpu {
     pub(super) fn end_instruction(&mut self, memory: &MemoryMap, address: u32, thumb: bool) {
         use AccessKind::{NonSequential, Sequential};
 
-        let kind = match self.code_fetches {
-            CodeFetches::BiosService => return,
-            CodeFetches::Refill => {
-                // The state may have changed with the program counter (BX, exception return).
-                let target = self.registers[15];
-                let thumb = self.is_thumb();
-                let size = opcode_size(thumb);
-                self.cycles += u32::from(self.loads)
-                    + fetch_cycles(memory, target, thumb, NonSequential)
-                    + fetch_cycles(memory, target.wrapping_add(size), thumb, Sequential)
-                    + fetch_cycles(memory, target.wrapping_add(2 * size), thumb, Sequential);
-                return;
-            }
-            CodeFetches::NonSequential => NonSequential,
-            CodeFetches::Sequential => Sequential,
+        if self.code_fetches == CodeFetches::BiosService {
+            return;
+        }
+        self.cycles += u32::from(self.has_loaded);
+        if self.code_fetches == CodeFetches::Refill {
+            // The state may have changed with the program counter (BX, exception return).
+            let target = self.registers[15];
+            let thumb = self.is_thumb();
+            let size = opcode_size(thumb);
+            self.cycles += fetch_cycles(memory, target, thumb, NonSequential)
+                + fetch_cycles(memory, target.wrapping_add(size), thumb, Sequential)
+                + fetch_cycles(memory, target.wrapping_add(2 * size), thumb, Sequential);
+            return;
+        }
+        let kind = if self.code_fetches == CodeFetches::NonSequential {
+            NonSequential
+        } else {
+            Sequential
         };
         let next = address.wrapping_add(3 * opcode_size(thumb));
-        self.cycles += u32::from(self.loads) + fetch_cycles(memory, next, thumb, kind);
+        self.cycles += fetch_cycles(memory, next, thumb, kind);
     }
 
     /// Writes the program counter, aligned for the current state, and refills the pipeline. Every

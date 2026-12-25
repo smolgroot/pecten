@@ -207,7 +207,7 @@ pub struct ThumbCpu {
     /// Cycles charged to the running instruction so far.
     cycles: u32,
     /// Whether the running instruction has loaded data.
-    loads: bool,
+    has_loaded: bool,
     code_fetches: CodeFetches,
 }
 
@@ -216,7 +216,7 @@ pub struct ThumbCpu {
 impl_state!(ThumbCpu {
     registers, cpsr, user_bank, fiq_bank, irq_bank, svc_bank, abort_bank, undefined_bank,
     spsr_bank, halt, intr_wait_resumed,
-} skip { idle_loop, cycles, loads, code_fetches });
+} skip { idle_loop, cycles, has_loaded, code_fetches });
 
 impl ThumbCpu {
     pub(crate) fn clear_idle_loop(&mut self) {
@@ -240,7 +240,7 @@ impl ThumbCpu {
             intr_wait_resumed: false,
             idle_loop: None,
             cycles: 0,
-            loads: false,
+            has_loaded: false,
             code_fetches: CodeFetches::Sequential,
         }
     }
