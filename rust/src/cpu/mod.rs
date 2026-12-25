@@ -211,7 +211,7 @@ pub struct ThumbCpu {
     /// Internal cycles of the running instruction, which are not in `cycles` yet.
     internal_cycles: u32,
     code_fetches: CodeFetches,
-    /// The GamePak prefetch buffer, while it runs.
+    /// The cartridge prefetch buffer, while it runs.
     prefetch: Option<PrefetchBuffer>,
 }
 

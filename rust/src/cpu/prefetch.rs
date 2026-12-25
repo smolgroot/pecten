@@ -1,4 +1,4 @@
-//! The GamePak prefetch buffer: while the CPU leaves the cartridge bus alone, it reads the
+//! The cartridge prefetch buffer: while the CPU leaves the cartridge bus alone, it reads the
 //! halfwords that follow the last opcode fetched from cartridge ROM. `bus.rs` decides when it
 //! runs; the rules are in `doc/rust-core/memory-map.md`.
 

@@ -140,7 +140,7 @@ impl ThumbCpu {
     /// Charges an opcode fetch from cartridge ROM while the prefetch buffer is on.
     #[inline(never)]
     fn charge_buffered_fetch(&mut self, memory: &MemoryMap, address: u32, width: AccessWidth) {
-        let halfwords = if width == AccessWidth::Word { 2 } else { 1 };
+        let halfwords = width.halfwords();
         match &mut self.prefetch {
             Some(buffer) if buffer.address() == address => {
                 self.cycles += buffer.take(memory, halfwords);
@@ -157,14 +157,14 @@ impl ThumbCpu {
     /// needs the cartridge bus.
     #[inline(never)]
     fn interleave_data_with_prefetch(&mut self, memory: &MemoryMap, address: u32, cycles: u32) {
-        match address >> 24 {
-            0x08..=0x0D => {
-                let buffer = self.prefetch.take();
-                self.cycles += u32::from(buffer.is_some_and(|buffer| buffer.in_last_cycle()));
-            }
+        if is_cartridge_rom(address) {
+            let buffer = self.prefetch.take();
+            self.cycles += u32::from(buffer.is_some_and(|buffer| buffer.in_last_cycle()));
+        } else if matches!(address >> 24, 0x0E | 0x0F) {
             // Save memory. That it stops the buffer without an extra cycle is an assumption.
-            0x0E | 0x0F => self.prefetch = None,
-            _ => self.advance_prefetch(memory, cycles),
+            self.prefetch = None;
+        } else {
+            self.advance_prefetch(memory, cycles);
         }
     }
 

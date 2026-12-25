@@ -8,6 +8,14 @@ pub enum AccessWidth {
     Word,
 }
 
+impl AccessWidth {
+    /// Transfers that the access takes on a 16-bit bus.
+    #[inline(always)]
+    pub fn halfwords(self) -> u8 {
+        if self == Self::Word { 2 } else { 1 }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccessKind {
     NonSequential,
@@ -48,7 +56,7 @@ fn cycles_under(
     width: AccessWidth,
     kind: AccessKind,
 ) -> u32 {
-    let halfwords = if width == AccessWidth::Word { 2 } else { 1 };
+    let halfwords = u32::from(width.halfwords());
     match address >> 24 {
         0x02 => 3 * halfwords,
         0x05 | 0x06 => halfwords,
@@ -69,7 +77,7 @@ fn cycles_under(
 }
 
 /// The most cycles a sequential halfword takes at `address` under any wait-state setting.
-pub fn slowest_sequential_halfword(address: u32) -> u32 {
+pub(crate) fn slowest_sequential_halfword(address: u32) -> u32 {
     (0..1 << 11)
         .map(|waitcnt| {
             cycles_under(|| waitcnt, address, AccessWidth::Halfword, AccessKind::Sequential)
@@ -80,8 +88,9 @@ pub fn slowest_sequential_halfword(address: u32) -> u32 {
 
 impl MemoryMap {
     /// Cycles of one CPU access to `address`, wait states included. This is the only place that
-    /// prices an access: every opcode fetch and data access of the CPU goes through it, and DMA,
-    /// BIOS services, and host reads do not.
+    /// applies wait states. Every data access of the CPU is priced here, and so is every opcode
+    /// fetch, except one that the prefetch buffer serves: that costs what is left of the buffer's
+    /// own reads, which are priced here. DMA, BIOS services, and host reads are not.
     ///
     /// External work RAM, palette RAM, VRAM, and cartridge ROM have a 16-bit bus, so a word takes
     /// two accesses (GBATEK, "GBA Memory Map"). The cartridge follows `WAITCNT` (GBATEK, "GBA
@@ -91,7 +100,7 @@ impl MemoryMap {
         cycles_under(|| self.waitcnt(), address, width, kind)
     }
 
-    /// Whether `WAITCNT` turns the GamePak prefetch buffer on.
+    /// Whether `WAITCNT` turns the cartridge prefetch buffer on.
     #[inline(always)]
     pub fn prefetch_enabled(&self) -> bool {
         self.waitcnt() & (1 << 14) != 0
