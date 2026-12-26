@@ -35,7 +35,8 @@ pub enum AccessKind {
 /// Cartridge ROM is divided into blocks of 128 KiB, each of which starts a new burst.
 const ROM_BLOCK_MASK: u32 = 0x1_FFFF;
 
-/// Whether no block starts between two addresses.
+/// Whether no block starts between two addresses. Callers may pass addresses outside cartridge ROM:
+/// they are compared by the same 128 KiB blocks, each of which lies in one memory region.
 #[inline(always)]
 pub(crate) fn in_same_rom_block(first: u32, second: u32) -> bool {
     first & !ROM_BLOCK_MASK == second & !ROM_BLOCK_MASK
