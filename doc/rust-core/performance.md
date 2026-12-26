@@ -44,9 +44,9 @@ The first four are generated programs that never wait, with a blank screen and n
 
 Measured on 2026-12-26 in one session, for commit 00f0f05 (before the [prefetch buffer](./memory-map.md#prefetch-buffer), TIME-03, with the workload `thumb-loop-prefetch` added) and commit 871b1e6 (with the buffer).
 
-Machine: Intel Core Ultra 5 228V laptop on mains power, performance profile, Linux 7.0, `powersave` governor, rustc 1.100.1, wasm-pack 0.13.1, Chrome 159.0.8154.58. Earlier baselines used the power-saver profile, which is about half as fast, so do not compare these numbers with them.
+Machine: Intel Core Ultra 5 228V laptop on mains power, performance power profile, Linux 7.0, `powersave` frequency governor (the profile still sets how fast the CPU runs under it), rustc 1.100.1, wasm-pack 0.13.1, Chrome 159.0.8154.58. Earlier versions of this page have baselines from the power-saver profile, which is about half as fast. Do not compare these numbers with them.
 
-Each benchmark ran four times per commit, in alternating order. The tables give the median of the four results, and the lowest and highest `spread`. The machine was otherwise idle. The four results of a workload lay within 8% of each other natively, 12% in Chrome, and 3% with the slowdown.
+Each benchmark ran four times per commit, in alternating order. The tables give the median of the four results, and the lowest and highest `spread`. `of native` is the median of the four ratios, so it can differ from the ratio of the medians. The machine was otherwise idle. The four results of a workload lay within 8% of each other natively, 12% in Chrome, and 3% with the slowdown. The runs with the slowdown are therefore the best evidence for small changes. In Chrome at full speed, treat differences below about 10% as unproven on their own.
 
 Native:
 
@@ -87,19 +87,19 @@ Chrome with the 4× slowdown:
 | `gba-tests-memory` | 366.0 | 344.4 | 1–2% | 2% | 194.9 | 207.1 |
 | `mgba-suite-menu` | 217.3 | 205.8 | 0–2% | 1–2% | 161.4 | 170.5 |
 
-Values below full speed would be bold; none is on this machine in this profile. In the power-saver profile, `arm-loop` ran at about half of full speed with the 4× slowdown before the buffer.
+All workloads run above full speed on this machine in this profile. In the power-saver profile they do not: `arm-loop` reached 31 fps with the 4× slowdown before the buffer (measured on 2026-12-24).
 
 The 4× slowdown is Chrome's stand-in for a mid-range phone. **No real phone was measured.** The generated programs keep the CPU busier than a game that waits for VBlank, so missing full speed there does not show that any particular game runs slowly. Reaching it does not show the opposite either.
 
 ### What the prefetch buffer changed
 
-- **A program that turns the buffer on runs more instructions per frame:** 32% more in `thumb-loop-prefetch`. Each step also takes longer, 24% natively and 15–20% in Chrome, because the buffer is updated with every fetch and data access. Together, `fps` falls by 34–39%. Most of that is the emulated program getting more done per frame, as on hardware.
-- **Every other workload got slower too, although none turns the buffer on.** They run exactly as many steps as before, but a step takes 10–17% longer natively and 2–12% longer in Chrome, at full speed and with the slowdown. That is the cost of the new bookkeeping in every instruction.
-- **Most of that cost came with the buffer itself.** A separate native run of the commit in between (8c01b93) puts 0–3% on charging the next opcode fetch instead of the current one, and 5–11% on the buffer, for the workloads that leave it off. Which part of the code causes it was not profiled.
+- **A program that turns the buffer on runs more instructions per frame:** 32% more in `thumb-loop-prefetch`. Each step also takes longer, 24% natively and 15–20% in Chrome, probably because the buffer is updated with every fetch and data access. Together, `fps` falls by 34–39%. Most of that is the emulated program getting more done per frame, as on hardware.
+- **Every other workload got slower too, although none turns the buffer on.** They run exactly as many steps as before, but a step takes 10–17% longer natively and 2–12% longer in Chrome, at full speed and with the slowdown. The likely cause is the new bookkeeping in every instruction. The change of 2–3% for `memory-copy` in Chrome is within the noise.
+- **Most of that cost came with the buffer itself.** A separate native run of the commit in between (8c01b93) splits it, for the workloads that leave the buffer off: 0–3% came with charging the next opcode fetch instead of the current one, and 5–11% with the buffer. That run was shorter and found 7–13% in total, less than the table above, so take the split as a rough share. Which part of the code causes it was not profiled.
 
 ## Profile
 
-**Measured before wait states,** on 2026-12-14 on the same laptop, and not repeated since. `instruction_cycles` no longer exists: each data access is now charged as it is made; the internal cycles and the opcode fetches follow when the instruction ends (`rust/src/cpu/bus.rs`).
+**Measured before wait states and the prefetch buffer,** on 2026-12-14 on the same laptop, and not repeated since. `instruction_cycles` no longer exists: each data access is now charged as it is made; the internal cycles and the opcode fetches follow when the instruction ends (`rust/src/cpu/bus.rs`).
 
 `arm-loop` has the lowest frame rate. This is where its time went in the native build, with `thumb-loop` for comparison:
 
