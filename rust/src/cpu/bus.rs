@@ -107,7 +107,7 @@ impl ThumbCpu {
             || (is_cartridge_rom(address) && memory.prefetch_enabled())
             || (refill && !in_same_rom_block(address, last))
         {
-            return self.sum_fetches(memory, address, width, kind);
+            return self.end_instruction_slow(memory, address, width, kind);
         }
         let cycles =
             self.cycles + self.internal_cycles + memory.access_cycles(address, width, kind);
@@ -119,10 +119,12 @@ impl ThumbCpu {
         }
     }
 
-    /// The rest of [`Self::end_instruction`] in every case, one fetch at a time: with the prefetch
-    /// buffer, and across a block of cartridge ROM. The first fetch is at `address`.
+    /// The general path of [`Self::end_instruction`], for the cases it does not handle itself: the
+    /// prefetch buffer runs or is about to, or a refill crosses into another block of cartridge
+    /// ROM. It adds the data and internal cycles too, prices one fetch at a time, and starts,
+    /// advances, or stops the buffer. The first fetch is at `address`.
     #[inline(never)]
-    fn sum_fetches(
+    fn end_instruction_slow(
         &mut self,
         memory: &MemoryMap,
         mut address: u32,
