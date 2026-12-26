@@ -14,6 +14,15 @@ impl AccessWidth {
     pub fn halfwords(self) -> u8 {
         if self == Self::Word { 2 } else { 1 }
     }
+
+    #[inline(always)]
+    pub fn bytes(self) -> u32 {
+        match self {
+            Self::Byte => 1,
+            Self::Halfword => 2,
+            Self::Word => 4,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +34,12 @@ pub enum AccessKind {
 
 /// Cartridge ROM is divided into blocks of 128 KiB, each of which starts a new burst.
 const ROM_BLOCK_MASK: u32 = 0x1_FFFF;
+
+/// Whether no block starts between two addresses.
+#[inline(always)]
+pub(crate) fn in_same_rom_block(first: u32, second: u32) -> bool {
+    first & !ROM_BLOCK_MASK == second & !ROM_BLOCK_MASK
+}
 
 /// Cycles of a non-sequential access, by its 2-bit `WAITCNT` setting: one cycle plus 4, 3, 2, or 8
 /// wait states.
@@ -48,21 +63,16 @@ const ROM_HALFWORD_CYCLES: [[[u8; 2]; 8]; 3] = {
     table
 };
 
-/// See [`MemoryMap::access_cycles`]. `waitcnt` is only called for a cartridge access.
+/// See [`MemoryMap::access_cycles`].
 #[inline(always)]
-fn cycles_under(
-    waitcnt: impl Fn() -> u16,
-    address: u32,
-    width: AccessWidth,
-    kind: AccessKind,
-) -> u32 {
+fn cycles_under(waitcnt: u16, address: u32, width: AccessWidth, kind: AccessKind) -> u32 {
     let halfwords = u32::from(width.halfwords());
     match address >> 24 {
         0x02 => 3 * halfwords,
         0x05 | 0x06 => halfwords,
         region @ 0x08..=0x0D => {
             let window = (region as usize - 0x08) / 2;
-            let field = (waitcnt() >> (2 + 3 * window)) & 7;
+            let field = (waitcnt >> (2 + 3 * window)) & 7;
             let [non_sequential, sequential] =
                 ROM_HALFWORD_CYCLES[window][usize::from(field)].map(u32::from);
             let starts_burst = kind == AccessKind::NonSequential || address & ROM_BLOCK_MASK == 0;
@@ -71,7 +81,7 @@ fn cycles_under(
         }
         // An 8-bit bus that transfers one byte. GBATEK gives the cost of a byte access only;
         // that wide accesses take the same is an assumption.
-        0x0E | 0x0F => u32::from(FIRST_ACCESS_CYCLES[usize::from(waitcnt() & 3)]),
+        0x0E | 0x0F => u32::from(FIRST_ACCESS_CYCLES[usize::from(waitcnt & 3)]),
         _ => 1,
     }
 }
@@ -79,9 +89,7 @@ fn cycles_under(
 /// The most cycles a sequential halfword takes at `address` under any wait-state setting.
 pub(crate) fn slowest_sequential_halfword(address: u32) -> u32 {
     (0..1 << 11)
-        .map(|waitcnt| {
-            cycles_under(|| waitcnt, address, AccessWidth::Halfword, AccessKind::Sequential)
-        })
+        .map(|waitcnt| cycles_under(waitcnt, address, AccessWidth::Halfword, AccessKind::Sequential))
         .max()
         .unwrap_or(0)
 }
@@ -97,7 +105,7 @@ impl MemoryMap {
     /// System Control"), which is read on every access so that no derived value can go stale.
     #[inline(always)]
     pub fn access_cycles(&self, address: u32, width: AccessWidth, kind: AccessKind) -> u32 {
-        cycles_under(|| self.waitcnt(), address, width, kind)
+        cycles_under(self.waitcnt(), address, width, kind)
     }
 
     /// Whether `WAITCNT` turns the cartridge prefetch buffer on.
