@@ -3,8 +3,8 @@
 #[path = "../examples/bench/workloads.rs"]
 mod workloads;
 
-use pecten::GbaCore;
-use workloads::{count_steps, workloads};
+use pecten::{GbaCore, WAITCNT_ADDR};
+use workloads::{Workload, count_steps, workloads};
 
 const FRAMES: u32 = 10;
 
@@ -36,6 +36,33 @@ fn cpu_bound_workloads_never_wait_or_skip() {
         checked += 1;
     }
     assert!(checked > 0);
+}
+
+fn workload(name: &str) -> Workload {
+    workloads()
+        .into_iter()
+        .find(|workload| workload.name == name)
+        .unwrap_or_else(|| panic!("no workload named {name}"))
+}
+
+/// Both run the same loop from the cartridge with the same wait states, so only the prefetch
+/// buffer can fit more of it into a frame.
+#[test]
+fn the_prefetch_workload_differs_from_the_thumb_loop_only_by_the_buffer() {
+    let run = |name| {
+        let mut core = boot(&workload(name).rom);
+        let steps = count_steps(&mut core, FRAMES, |_| ()).unwrap();
+        (core.memory.read_u16(WAITCNT_ADDR), steps)
+    };
+    let (setting_off, steps_off) = run("thumb-loop");
+    let (setting_on, steps_on) = run("thumb-loop-prefetch");
+    assert_eq!(setting_off, 0);
+    assert_eq!(setting_on, 1 << 14);
+    // Without the buffer the counts differ only by the few steps that turn it on.
+    assert!(
+        steps_on > steps_off + steps_off / 10,
+        "{steps_on} steps with the buffer, {steps_off} without"
+    );
 }
 
 #[test]
