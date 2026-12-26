@@ -2,7 +2,7 @@
 //! made. Its internal cycles and the opcode fetches that follow are charged when it ends.
 
 use super::*;
-use crate::memory::{AccessKind, AccessWidth};
+use crate::memory::{AccessKind, AccessWidth, in_same_rom_block};
 
 /// The opcode fetches that follow an instruction's data accesses and internal cycles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,66 +89,108 @@ impl ThumbCpu {
     }
 
     /// Charges what follows the data accesses of the instruction at `address`, which ran in Thumb
-    /// state if `thumb`: its internal cycles, then the opcode fetches.
+    /// state if `thumb`: its internal cycles, then the opcode fetches. Returns the cycles of the
+    /// whole instruction.
+    ///
+    /// Every instruction gets here, and most run while the prefetch buffer is off, so this handles
+    /// the common cases only. It adds up in a local: updating `self.cycles` for each part would make
+    /// each update wait for the one before.
+    #[inline(always)]
+    pub(super) fn end_instruction(&mut self, memory: &MemoryMap, address: u32, thumb: bool) -> u32 {
+        if self.code_fetches == CodeFetches::BiosService {
+            return self.cycles;
+        }
+        let (address, width, kind) = self.next_fetch(address, thumb);
+        let refill = self.code_fetches == CodeFetches::Refill;
+        let last = address.wrapping_add(2 * width.bytes());
+        if self.prefetch.is_some()
+            || (is_cartridge_rom(address) && memory.prefetch_enabled())
+            || (refill && !in_same_rom_block(address, last))
+        {
+            return self.end_instruction_slow(memory, address, width, kind);
+        }
+        let cycles =
+            self.cycles + self.internal_cycles + memory.access_cycles(address, width, kind);
+        if refill {
+            // Within a block, sequential fetches cost the same.
+            cycles + 2 * memory.access_cycles(last, width, AccessKind::Sequential)
+        } else {
+            cycles
+        }
+    }
+
+    /// The general path of [`Self::end_instruction`], for the cases it does not handle itself: the
+    /// prefetch buffer runs or is about to, or a refill crosses into another block of cartridge
+    /// ROM. It adds the data and internal cycles too, prices one fetch at a time, and starts,
+    /// advances, or stops the buffer. The first fetch is at `address`.
+    #[inline(never)]
+    fn end_instruction_slow(
+        &mut self,
+        memory: &MemoryMap,
+        mut address: u32,
+        width: AccessWidth,
+        mut kind: AccessKind,
+    ) -> u32 {
+        let mut cycles = self.cycles + self.internal_cycles;
+        self.advance_prefetch(memory, self.internal_cycles);
+        let fetches = if self.code_fetches == CodeFetches::Refill {
+            3
+        } else {
+            1
+        };
+        for _ in 0..fetches {
+            cycles += if is_cartridge_rom(address) && memory.prefetch_enabled() {
+                self.buffered_fetch_cycles(memory, address, width)
+            } else {
+                self.prefetch = None;
+                memory.access_cycles(address, width, kind)
+            };
+            address = address.wrapping_add(width.bytes());
+            kind = AccessKind::Sequential;
+        }
+        cycles
+    }
+
+    /// The first opcode fetch that follows the instruction at `address`. The kind applies when the
+    /// prefetch buffer is off.
     ///
     /// The fetch that runs alongside an instruction was charged to the one before it. The pipeline
     /// is two instructions ahead of the one that executes, so the next fetch is three ahead.
     #[inline(always)]
-    pub(super) fn end_instruction(&mut self, memory: &MemoryMap, address: u32, thumb: bool) {
-        use AccessKind::{NonSequential, Sequential};
-
-        if self.code_fetches == CodeFetches::BiosService {
-            return;
-        }
-        self.cycles += self.internal_cycles;
-        self.advance_prefetch(memory, self.internal_cycles);
-        if self.code_fetches == CodeFetches::Refill {
+    fn next_fetch(&self, address: u32, thumb: bool) -> (u32, AccessWidth, AccessKind) {
+        let refill = self.code_fetches == CodeFetches::Refill;
+        let (address, thumb) = if refill {
             // The state may have changed with the program counter (BX, exception return).
-            let target = self.registers[15];
-            let thumb = self.is_thumb();
-            let size = opcode_size(thumb);
-            self.charge_fetch(memory, target, thumb, NonSequential);
-            self.charge_fetch(memory, target.wrapping_add(size), thumb, Sequential);
-            self.charge_fetch(memory, target.wrapping_add(2 * size), thumb, Sequential);
-            return;
-        }
-        let kind = if self.code_fetches == CodeFetches::NonSequential {
-            NonSequential
+            (self.registers[15], self.is_thumb())
         } else {
-            Sequential
+            (address.wrapping_add(3 * opcode_size(thumb)), thumb)
         };
-        let next = address.wrapping_add(3 * opcode_size(thumb));
-        self.charge_fetch(memory, next, thumb, kind);
-    }
-
-    /// Charges an opcode fetch in the given state. `kind` applies when the prefetch buffer is off.
-    #[inline(always)]
-    fn charge_fetch(&mut self, memory: &MemoryMap, address: u32, thumb: bool, kind: AccessKind) {
-        let (address, width) = if thumb {
-            (address & !1, AccessWidth::Halfword)
+        let kind = if refill || self.code_fetches == CodeFetches::NonSequential {
+            AccessKind::NonSequential
         } else {
-            (address & !3, AccessWidth::Word)
+            AccessKind::Sequential
         };
-        if is_cartridge_rom(address) && memory.prefetch_enabled() {
-            self.charge_buffered_fetch(memory, address, width);
+        if thumb {
+            (address & !1, AccessWidth::Halfword, kind)
         } else {
-            self.prefetch = None;
-            self.cycles += memory.access_cycles(address, width, kind);
+            (address & !3, AccessWidth::Word, kind)
         }
     }
 
-    /// Charges an opcode fetch from cartridge ROM while the prefetch buffer is on.
-    #[inline(never)]
-    fn charge_buffered_fetch(&mut self, memory: &MemoryMap, address: u32, width: AccessWidth) {
+    /// Cycles of an opcode fetch from cartridge ROM while the prefetch buffer is on.
+    fn buffered_fetch_cycles(
+        &mut self,
+        memory: &MemoryMap,
+        address: u32,
+        width: AccessWidth,
+    ) -> u32 {
         let halfwords = width.halfwords();
         match &mut self.prefetch {
-            Some(buffer) if buffer.address() == address => {
-                self.cycles += buffer.take(memory, halfwords);
-            }
+            Some(buffer) if buffer.address() == address => buffer.take(memory, halfwords),
             _ => {
-                self.cycles += memory.access_cycles(address, width, AccessKind::NonSequential);
                 let next = address + 2 * u32::from(halfwords);
                 self.prefetch = Some(PrefetchBuffer::start(memory, next));
+                memory.access_cycles(address, width, AccessKind::NonSequential)
             }
         }
     }

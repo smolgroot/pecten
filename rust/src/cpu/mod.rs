@@ -334,8 +334,7 @@ impl ThumbCpu {
             self.registers[15] = faulting_pc;
             return Err(error);
         }
-        self.end_instruction(memory, faulting_pc, thumb);
-        let cycles = self.cycles;
+        let cycles = self.end_instruction(memory, faulting_pc, thumb);
         self.track_idle_loop(faulting_pc, side_effect_free);
         memory.advance_video_cycles(cycles);
         Ok(cycles)
