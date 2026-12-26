@@ -42,60 +42,60 @@ The first four are generated programs that never wait, with a blank screen and n
 
 ## Baseline
 
-Measured on 2026-12-24 in one session, for commit 4e5bcb4 (before memory wait states, TIME-02) and commit 041bfc1 (with them). Both are from before the [prefetch buffer](./memory-map.md#prefetch-buffer) (TIME-03), whose effect is not measured yet ([#85](https://github.com/smolgroot/pecten/issues/85)). That takes both commits measured again on one machine, in one session.
+Measured on 2026-12-26 in one session, for commit 00f0f05 (before the [prefetch buffer](./memory-map.md#prefetch-buffer), TIME-03, with the workload `thumb-loop-prefetch` added) and commit 871b1e6 (with the buffer).
 
-Machine: Intel Core Ultra 5 228V laptop on mains power, power-saver profile, Linux 7.0, `powersave` governor, rustc 1.100.1, wasm-pack 0.13.1, Chrome 159.0.8154.58.
+Machine: Intel Core Ultra 5 228V laptop on mains power, performance profile, Linux 7.0, `powersave` governor, rustc 1.100.1, wasm-pack 0.13.1, Chrome 159.0.8154.58. Earlier baselines used the power-saver profile, which is about half as fast, so do not compare these numbers with them.
 
-Each benchmark ran four times per commit, alternating between the two. The tables give the median of the four results, and the lowest and highest `spread`. **These numbers are noisy:** desktop applications were open, and the spread reached 30%. The medians of the four rounds usually lay within 5% of each other, but up to 18% apart natively and 9% in Chrome. Treat differences below about 10% as unproven.
+Each benchmark ran four times per commit, in alternating order. The tables give the median of the four results, and the lowest and highest `spread`. The machine was otherwise idle. The four results of a workload lay within 8% of each other natively, 12% in Chrome, and 3% with the slowdown.
 
 Native:
 
 | Workload | fps before | fps after | spread before | spread after | steps/frame before | after | ns/step before | after |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `arm-loop` | 152.4 | 160.6 | 7–10% | 7–20% | 168,501 | 168,500 | 38.9 | 37.0 |
-| `thumb-loop` | 200.1 | 527.1 | 3–6% | 5–30% | 143,764 | 51,948 | 34.8 | 36.5 |
-| `memory-copy` | 231.4 | 938.2 | 6–22% | 3–12% | 106,454 | 18,972 | 40.6 | 56.2 |
-| `gba-tests-arm` | 347.0 | 1303.2 | 8–28% | 7–24% | 93,342 | 14,021 | 30.9 | 54.7 |
-| `gba-tests-thumb` | 351.6 | 1340.5 | 2–7% | 4–22% | 93,340 | 14,020 | 30.5 | 53.2 |
-| `gba-tests-memory` | 354.1 | 1308.8 | 5–8% | 3–18% | 93,338 | 14,018 | 30.2 | 54.5 |
-| `mgba-suite-menu` | 651.2 | 616.0 | 4–12% | 5–29% | 29,236 | 28,507 | 52.5 | 57.0 |
+| `arm-loop` | 336.1 | 303.8 | 0–4% | 0–2% | 168,500 | 168,500 | 17.7 | 19.5 |
+| `thumb-loop` | 1090.4 | 961.7 | 0–2% | 0–1% | 51,948 | 51,948 | 17.7 | 20.0 |
+| `thumb-loop-prefetch` | 1091.3 | 666.0 | 0–2% | 0–2% | 51,948 | 68,595 | 17.6 | 21.9 |
+| `memory-copy` | 2032.2 | 1788.9 | 0–2% | 0–1% | 18,972 | 18,972 | 25.9 | 29.5 |
+| `gba-tests-arm` | 2791.6 | 2385.4 | 0–1% | 0% | 14,021 | 14,021 | 25.6 | 29.9 |
+| `gba-tests-thumb` | 2771.1 | 2372.6 | 0–2% | 0–1% | 14,020 | 14,020 | 25.7 | 30.1 |
+| `gba-tests-memory` | 2790.9 | 2388.3 | 0–5% | 0% | 14,018 | 14,018 | 25.6 | 29.9 |
+| `mgba-suite-menu` | 1381.8 | 1252.6 | 0–1% | 0–3% | 28,507 | 28,507 | 25.4 | 28.0 |
 
 Chrome at full speed:
 
 | Workload | fps before | fps after | spread before | spread after | ns/step before | after | of native before | after |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `arm-loop` | 133.3 | 137.2 | 3–15% | 5–12% | 44.5 | 43.3 | 87% | 85% |
-| `thumb-loop` | 151.6 | 349.7 | 3–13% | 3–21% | 45.9 | 55.0 | 76% | 66% |
-| `memory-copy` | 188.3 | 580.9 | 3–15% | 8–15% | 49.9 | 90.7 | 81% | 62% |
-| `gba-tests-arm` | 273.1 | 709.3 | 2–4% | 4–10% | 39.2 | 100.5 | 79% | 54% |
-| `gba-tests-thumb` | 255.4 | 711.7 | 8–21% | 5–23% | 42.0 | 100.2 | 73% | 53% |
-| `gba-tests-memory` | 250.8 | 713.6 | 12–25% | 5–10% | 42.7 | 100.0 | 71% | 55% |
-| `mgba-suite-menu` | 442.9 | 419.1 | 6–23% | 6–25% | 77.2 | 83.7 | 68% | 68% |
+| `arm-loop` | 299.2 | 270.1 | 2–14% | 1–9% | 19.8 | 22.0 | 89% | 86% |
+| `thumb-loop` | 758.7 | 709.6 | 1–12% | 1–6% | 25.4 | 27.1 | 69% | 72% |
+| `thumb-loop-prefetch` | 740.9 | 487.6 | 0–2% | 0–1% | 26.0 | 29.9 | 68% | 73% |
+| `memory-copy` | 1291.8 | 1260.1 | 1–6% | 1–2% | 40.8 | 41.8 | 64% | 70% |
+| `gba-tests-arm` | 1578.1 | 1497.4 | 2–5% | 2–4% | 45.2 | 47.6 | 56% | 63% |
+| `gba-tests-thumb` | 1569.8 | 1481.0 | 2–4% | 2–4% | 45.4 | 48.2 | 57% | 62% |
+| `gba-tests-memory` | 1589.8 | 1464.5 | 2–4% | 2–6% | 44.9 | 48.7 | 56% | 62% |
+| `mgba-suite-menu` | 934.4 | 836.0 | 1–4% | 1–8% | 37.5 | 42.0 | 68% | 67% |
 
 Chrome with the 4× slowdown:
 
 | Workload | fps before | fps after | spread before | spread after | ns/step before | after |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `arm-loop` | **30.2** | **31.1** | 4–7% | 5–9% | 196.5 | 191.0 |
-| `thumb-loop` | **34.7** | 79.9 | 4–7% | 4–13% | 200.2 | 241.0 |
-| `memory-copy` | **43.1** | 138.1 | 5–8% | 2–14% | 217.6 | 381.6 |
-| `gba-tests-arm` | 61.5 | 167.1 | 4–13% | 5–22% | 174.3 | 426.7 |
-| `gba-tests-thumb` | 62.0 | 170.3 | 2–7% | 2–9% | 173.0 | 418.7 |
-| `gba-tests-memory` | 61.5 | 169.4 | 2–12% | 3–18% | 174.1 | 421.1 |
-| `mgba-suite-menu` | 105.5 | 97.5 | 5–18% | 3–4% | 324.0 | 359.7 |
+| `arm-loop` | 71.2 | 65.5 | 1% | 0% | 83.4 | 90.7 |
+| `thumb-loop` | 183.3 | 169.7 | 0–4% | 1% | 105.0 | 113.5 |
+| `thumb-loop-prefetch` | 182.7 | 115.7 | 1–5% | 2–3% | 105.4 | 126.1 |
+| `memory-copy` | 295.4 | 288.2 | 1–3% | 0–2% | 178.4 | 182.8 |
+| `gba-tests-arm` | 361.0 | 341.7 | 2–3% | 2% | 197.6 | 208.7 |
+| `gba-tests-thumb` | 365.8 | 344.1 | 1–2% | 1–2% | 195.0 | 207.3 |
+| `gba-tests-memory` | 366.0 | 344.4 | 1–2% | 2% | 194.9 | 207.1 |
+| `mgba-suite-menu` | 217.3 | 205.8 | 0–2% | 1–2% | 161.4 | 170.5 |
 
-Bold values are below full speed.
+Values below full speed would be bold; none is on this machine in this profile. In the power-saver profile, `arm-loop` ran at about half of full speed with the 4× slowdown before the buffer.
 
 The 4× slowdown is Chrome's stand-in for a mid-range phone. **No real phone was measured.** The generated programs keep the CPU busier than a game that waits for VBlank, so missing full speed there does not show that any particular game runs slowly. Reaching it does not show the opposite either.
 
-### What wait states changed
+### What the prefetch buffer changed
 
-- **Frames got cheaper where memory is slow.** An instruction that fetches from the cartridge or copies through EWRAM now takes more emulated cycles, so fewer steps fill a frame: 64% fewer in `thumb-loop`, 82% in `memory-copy`, and 85% in the `gba-tests` ROMs. Their `fps` rises for that reason, not because the emulator got faster. With the 4× slowdown, `thumb-loop` and `memory-copy` now stay above full speed.
-- **`arm-loop` runs as many steps as before,** because every access in IWRAM still takes 1 cycle. Its speed changed by 3–5%, which is within the noise. It is still the slowest workload and the only one below full speed.
-- **Most of the rise in `ns/step` is drawing.** Drawing a frame costs about the same as before, but fewer steps now share it. A separate native run without drawing took about 28 ns per step before and 33 ns after in `gba-tests-arm`, 41 and 45 ns in `memory-copy`, and 35 ns both times in `thumb-loop`. What remains is stepping itself; where it comes from was not profiled.
-- **`mgba-suite-menu` lost 5% natively and in Chrome, and 8% with the slowdown.** It runs only 2–3% fewer steps, so it gains little from them. The loss is within the noise, but all three measurements agree on its direction.
-
-The [prefetch buffer](./memory-map.md#prefetch-buffer) lets cartridge code run more instructions per frame again in programs that turn it on, so `fps` may fall there. `thumb-loop-prefetch` does so; it was added after this baseline.
+- **A program that turns the buffer on runs more instructions per frame:** 32% more in `thumb-loop-prefetch`. Each step also takes longer, 24% natively and 15–20% in Chrome, because the buffer is updated with every fetch and data access. Together, `fps` falls by 34–39%. Most of that is the emulated program getting more done per frame, as on hardware.
+- **Every other workload got slower too, although none turns the buffer on.** They run exactly as many steps as before, but a step takes 10–17% longer natively and 2–12% longer in Chrome, at full speed and with the slowdown. That is the cost of the new bookkeeping in every instruction.
+- **Most of that cost came with the buffer itself.** A separate native run of the commit in between (8c01b93) puts 0–3% on charging the next opcode fetch instead of the current one, and 5–11% on the buffer, for the workloads that leave it off. Which part of the code causes it was not profiled.
 
 ## Profile
 
