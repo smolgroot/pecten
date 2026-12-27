@@ -19,6 +19,10 @@ const IRQ_DISPATCHER_CODE: [u32; 6] = [
     0xE8BD_500F, // LDMFD sp!, {r0-r3, r12, lr}
     0xE25E_F004, // SUBS pc, lr, #4
 ];
+/// The word at [0x13C + 8], which the dispatcher's last instruction prefetches. It never runs,
+/// but stays in the read-protection latch after an IRQ, where games can read it.
+const AFTER_IRQ_PREFETCH: u32 = 0x0000_0144;
+const AFTER_IRQ_OPCODE: u32 = 0xE55E_C002; // LDRB r12, [lr, #-2]
 
 pub fn hle_image() -> Vec<u8> {
     let mut image = vec![0; BIOS_SIZE];
@@ -36,6 +40,7 @@ pub fn hle_image() -> Vec<u8> {
     for (index, instruction) in IRQ_DISPATCHER_CODE.iter().enumerate() {
         write_word(IRQ_DISPATCHER + index as u32 * 4, *instruction);
     }
+    write_word(AFTER_IRQ_PREFETCH, AFTER_IRQ_OPCODE);
     image
 }
 

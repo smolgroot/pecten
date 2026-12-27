@@ -39,7 +39,7 @@ LDMFD sp!, {r0-r3, r12, lr}
 SUBS  pc, lr, #4
 ```
 
-The image is not part of save states. Only code running inside the BIOS reads the image. Other reads return the BIOS latch, the last opcode the BIOS prefetched: `0xE129F000` after boot, `0xE3A02004` after any `SWI`, and the dispatcher's own opcodes after an IRQ. Save states include the latch, so a restored game reads the same value as in an uninterrupted run.
+The image is not part of save states. Only code running inside the BIOS reads the image. Other reads return the BIOS latch, the last opcode the BIOS prefetched: `0xE129F000` after boot, `0xE3A02004` after any `SWI`, `0xE25EF004` inside an IRQ handler, and `0xE55EC002` after an IRQ ([GBATEK](https://problemkaputt.de/gbatek.htm#gbaunpredictablethings)). Games depend on these values: Fire Emblem: The Sacred Stones reads `0x2A` through a null pointer and hangs in its prologue if the byte is `0`. Save states include the latch, so a restored game reads the same value as in an uninterrupted run.
 
 ## Boot animation
 

@@ -630,6 +630,36 @@ mod tests {
     }
 
     #[test]
+    fn protected_bios_reads_after_an_irq_return_the_hardware_opcode() {
+        // Fire Emblem: The Sacred Stones reads 0x2A through a null pointer in a wait loop, and
+        // never leaves the loop when that byte is 0.
+        let mut memory = MemoryMap::new();
+        let mut rom = program(&[0x2001, 0x7801]); // MOVS r0, #1; LDRB r1, [r0]
+        rom.resize(0x40, 0);
+        rom.extend(0xE12F_FF1Eu32.to_le_bytes()); // handler: BX lr
+        memory.load_cartridge(&rom);
+        memory.write_u32(0x0300_7FFC, ROM_BASE + 0x40);
+        memory.write_u16(crate::memory::IE_ADDR, 1 << 3);
+        memory.write_u8(IME_ADDR, 1);
+        let mut cpu = ThumbCpu::boot_hle();
+        cpu.cpsr |= CPSR_THUMB;
+        cpu.step(&mut memory).unwrap();
+
+        memory.io[0x202] = 1 << 3; // timer 0 request
+        cpu.step(&mut memory).unwrap();
+        memory.io[0x202] = 0; // the handler would acknowledge IF
+        for _ in 0..8 {
+            cpu.step(&mut memory).unwrap();
+        }
+        assert_eq!(cpu.registers[15], ROM_BASE + 2, "back in the game");
+
+        cpu.registers[0] = 0x2A;
+        cpu.step(&mut memory).unwrap();
+        assert_eq!(cpu.registers[1], 0x5E);
+        assert_eq!(memory.read_u32(0), 0xE55E_C002);
+    }
+
+    #[test]
     fn every_arm_condition_matches_all_nzcv_combinations() {
         let expected: [fn(bool, bool, bool, bool) -> bool; 16] = [
             |_n, z, _c, _v| z,
